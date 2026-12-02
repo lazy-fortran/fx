@@ -3,8 +3,8 @@ module fx_immutable_store
         c_null_char, c_ptr, c_associated
     use, intrinsic :: iso_fortran_env, only: int64
     use fx_path, only: path_normalize_into
-    use fx_hash, only: sha256_init, sha256_update, sha256_final, sha256_state_t, &
-        sha256_file, sha256_hardware_available, HASH_SIZE_LIMIT
+    use fx_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+        sha256_stream_release, sha256_stream_t
     use fx_immutable_owned, only: owned_open_store, owned_open_verified, &
         owned_close, owned_begin_path, owned_dispose, owned_materialize_blob, &
         owned_begin_path_ephemeral, owned_materialize_blob_ephemeral, &
@@ -23,8 +23,7 @@ module fx_immutable_store
     integer, parameter, public :: IMMUTABLE_MATERIALIZE_CLONE = 2
     integer, parameter :: PATH_LIMIT = 4096
     integer, parameter :: HASH_LEN = 64
-    integer, parameter :: HASH_BLOCK = 65536
-    integer, parameter :: HASH_ACCELERATED_LIMIT = 16 * 1024 * 1024
+    integer, parameter :: HASH_BLOCK = 1048576
     integer, parameter :: DEFAULT_DIR_MODE = 493
 
     type, public :: immutable_store_t
@@ -690,43 +689,34 @@ contains
         character(len=*), intent(in) :: path
         character(len=HASH_LEN), intent(out) :: digest
         integer, intent(out) :: ierr
-        type(sha256_state_t) :: state
+        type(sha256_stream_t) :: state
         character(len=1), allocatable :: bytes(:)
         integer(int64) :: remaining
         integer :: unit, ios, chunk
 
         digest = ''
         ierr = IMMUTABLE_IO_ERROR
-        ! The shared native reader checks the bound before allocating, including
-        ! when the path was replaced after an earlier caller's size probe. Its
-        ! input plus accelerator copy use at most 32 MiB; larger files retain
-        ! the existing fixed-block streaming path and no mandatory native library.
-        if (sha256_hardware_available()) then
-            call sha256_file(path, digest, ios, max_bytes=HASH_ACCELERATED_LIMIT)
-            if (ios == 0) then
-                ierr = IMMUTABLE_OK
-                return
-            end if
-            if (ios /= HASH_SIZE_LIMIT) return
-        end if
         inquire(file=path, size=remaining, iostat=ios)
         if (ios /= 0 .or. remaining < 0_int64) return
         allocate(bytes(HASH_BLOCK))
         open(newunit=unit, file=path, status='old', access='stream', &
             form='unformatted', action='read', iostat=ios)
         if (ios /= 0) return
-        call sha256_init(state)
+        call sha256_stream_init(state)
         do while (remaining > 0_int64)
             chunk = int(min(int(HASH_BLOCK, int64), remaining))
             read(unit, iostat=ios) bytes(1:chunk)
             if (ios /= 0) exit
-            call sha256_update(state, bytes, chunk)
+            call sha256_stream_update(state, bytes, chunk)
             remaining = remaining - int(chunk, int64)
         end do
         close(unit)
-        if (ios /= 0) return
-        digest = sha256_final(state)
-        ierr = IMMUTABLE_OK
+        if (ios /= 0) then
+            call sha256_stream_release(state)
+            return
+        end if
+        digest = sha256_stream_final(state)
+        if (len_trim(digest) > 0) ierr = IMMUTABLE_OK
     end subroutine immutable_store_hash_file
 
 

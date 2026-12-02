@@ -1,5 +1,6 @@
 module fx_hash
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char, &
+        c_ptr, c_null_ptr, c_associated
     use, intrinsic :: iso_fortran_env, only: int64
     implicit none
     private
@@ -33,10 +34,21 @@ module fx_hash
         logical :: initialized = .false.
     end type sha256_state_t
 
+    type, public :: sha256_stream_t
+        !! Digest of bulk file bytes: the native accelerated context when the
+        !! platform has one, else the portable state. Owned by one caller and
+        !! released by sha256_stream_final, never copied.
+        type(c_ptr) :: native = c_null_ptr
+        type(sha256_state_t) :: portable
+        logical :: failed = .false.
+    end type sha256_stream_t
+
     public :: fnv1a, fnv1a_string, fnv1a_file
     public :: xxhash64, xxhash64_file
     public :: sha256_bytes, sha256_string, sha256_file
     public :: sha256_init, sha256_update, sha256_final
+    public :: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+        sha256_stream_release
     public :: sha256_hardware_available, sha256_hardware_digest
     public :: hash_to_hex, hash_combine
     public :: hash_state_init, hash_state_update, hash_state_final
@@ -73,6 +85,23 @@ module fx_hash
             integer(c_int), value :: n
             character(kind=c_char), intent(out) :: out_hex(*)
         end function fx_c_sha256_digest
+
+        type(c_ptr) function fx_c_sha256_stream_new() bind(C)
+            import :: c_ptr
+        end function fx_c_sha256_stream_new
+
+        integer(c_int) function fx_c_sha256_stream_update(ctx, data, n) bind(C)
+            import :: c_ptr, c_char, c_int
+            type(c_ptr), value :: ctx
+            character(kind=c_char), intent(in) :: data(*)
+            integer(c_int), value :: n
+        end function fx_c_sha256_stream_update
+
+        integer(c_int) function fx_c_sha256_stream_final(ctx, out_hex) bind(C)
+            import :: c_ptr, c_char, c_int
+            type(c_ptr), value :: ctx
+            character(kind=c_char), intent(out) :: out_hex(*)
+        end function fx_c_sha256_stream_final
     end interface
 
     integer, save :: sha256_backend = -1
@@ -308,6 +337,59 @@ contains
             end if
         end do
     end subroutine sha256_update
+
+    subroutine sha256_stream_init(stream)
+        type(sha256_stream_t), intent(inout) :: stream
+
+        call sha256_stream_release(stream)
+        stream%failed = .false.
+        call sha256_select_backend()
+        if (sha256_backend == 1) stream%native = fx_c_sha256_stream_new()
+        if (.not. c_associated(stream%native)) call sha256_init(stream%portable)
+    end subroutine sha256_stream_init
+
+    subroutine sha256_stream_update(stream, data, n)
+        type(sha256_stream_t), intent(inout) :: stream
+        integer, intent(in) :: n
+        character(kind=c_char), intent(in) :: data(n)
+
+        if (n <= 0 .or. stream%failed) return
+        if (c_associated(stream%native)) then
+            if (fx_c_sha256_stream_update(stream%native, data, int(n, c_int)) /= 0_c_int) &
+                stream%failed = .true.
+        else
+            call sha256_update(stream%portable, data, n)
+        end if
+    end subroutine sha256_stream_update
+
+    function sha256_stream_final(stream) result(hex)
+        !! Empty when the native context failed; the stream is released.
+        type(sha256_stream_t), intent(inout) :: stream
+        character(len=64) :: hex
+        character(kind=c_char) :: c_hex(64)
+        integer :: i
+
+        hex = ''
+        if (c_associated(stream%native)) then
+            if (fx_c_sha256_stream_final(stream%native, c_hex) == 0_c_int .and. &
+                .not. stream%failed) then
+                do i = 1, 64
+                    hex(i:i) = c_hex(i)
+                end do
+            end if
+            stream%native = c_null_ptr
+        else if (.not. stream%failed) then
+            hex = sha256_final(stream%portable)
+        end if
+        stream%failed = .false.
+    end function sha256_stream_final
+
+    subroutine sha256_stream_release(stream)
+        type(sha256_stream_t), intent(inout) :: stream
+        character(len=64) :: discarded
+
+        if (c_associated(stream%native)) discarded = sha256_stream_final(stream)
+    end subroutine sha256_stream_release
 
     function sha256_final(state) result(hex)
         type(sha256_state_t), intent(in) :: state
