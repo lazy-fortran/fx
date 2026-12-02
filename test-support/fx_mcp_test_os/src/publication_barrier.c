@@ -15,6 +15,9 @@
 #endif
 
 static char held_path[4096], ready_path[4096], release_path[4096];
+static long fsync_calls;
+
+long fx_test_fsync_calls(void) { return __atomic_load_n(&fsync_calls, __ATOMIC_SEQ_CST); }
 
 int fx_test_hold_fsync(const char *held, const char *ready, const char *release)
 {
@@ -32,6 +35,7 @@ int fsync(int fd)
     struct stat actual, expected;
     struct timespec begin, now, delay = {0, 10000000};
     int rc, marker;
+    __atomic_add_fetch(&fsync_calls, 1, __ATOMIC_SEQ_CST);
 #ifdef __linux__
     rc = (int)syscall(SYS_fsync, fd);
 #else
