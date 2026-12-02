@@ -340,19 +340,7 @@ int fx_action_result_temp_path(const char *destination, char *output, int capaci
 
 int fx_action_result_replace(const char *source, const char *destination)
 {
-    char parent[PATH_MAX];
-    const char *slash = strrchr(destination, '/');
-    size_t n = slash ? (size_t)(slash - destination) : 1;
-    if (n >= sizeof(parent)) return -1;
-    if (slash && n > 0) memcpy(parent, destination, n);
-    if (!slash) parent[0] = '.';
-    if (slash && n == 0) {
-        parent[0] = '/';
-        n = 1;
-    }
-    parent[n] = '\0';
-    if (rename(source, destination) != 0) return -1;
-    return sync_directory(parent);
+    return rename(source, destination) == 0 ? 0 : -1;
 }
 
 int fx_action_result_unlink(const char *path)
