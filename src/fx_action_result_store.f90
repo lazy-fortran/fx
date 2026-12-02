@@ -11,7 +11,7 @@ module fx_action_result_store
         immutable_entries_canonical, immutable_manifest_encode
     use fx_immutable_store, only: immutable_store_t, immutable_store_init, &
         immutable_store_put_blob, immutable_store_hash_file, &
-        immutable_store_materialize_blob, IMMUTABLE_MATERIALIZE_AUTO
+        immutable_store_materialize_blob_ephemeral, IMMUTABLE_MATERIALIZE_AUTO
     use fx_immutable_tree, only: immutable_store_put_tree, &
         immutable_store_verify_entries
     use fx_immutable_owned, only: owned_open_store, owned_read_manifest, &
@@ -987,7 +987,9 @@ contains
         end if
         staging_path = temporary(:end_path - 1)
         call to_c_text(staging_path, c_temp)
-        call immutable_store_materialize_blob(store%objects, blob_id, &
+        ! Restored action outputs are rebuildable; their bytes and names need
+        ! no fsync, which cost several directory syncs per restored object.
+        call immutable_store_materialize_blob_ephemeral(store%objects, blob_id, &
             staging_path, mode, IMMUTABLE_MATERIALIZE_AUTO, cloned, ierr)
         if (ierr /= IMMUTABLE_OK) then
             cleanup = c_unlink(c_temp)
