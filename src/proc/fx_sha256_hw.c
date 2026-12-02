@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -102,6 +103,16 @@ fail:
     if (alg) bcrypt.close(alg, 0);
     return 1;
 }
+/* Bulk streaming stays on the portable path here. */
+void *fx_c_sha256_stream_new(void) { return NULL; }
+int fx_c_sha256_stream_update(void *ctx, const unsigned char *data, int n) {
+    (void)ctx; (void)data; (void)n;
+    return 1;
+}
+int fx_c_sha256_stream_final(void *ctx, char *out_hex) {
+    (void)ctx; (void)out_hex;
+    return 1;
+}
 #elif defined(__APPLE__)
 typedef unsigned char *(*cc_sha256_fn)(const void *, unsigned int, unsigned char *);
 static pthread_once_t cc_once = PTHREAD_ONCE_INIT;
@@ -122,6 +133,54 @@ int fx_c_sha256_available(void) {
     return load_cc_sha256() ? 1 : 0;
 }
 
+typedef int (*cc_init_fn)(void *);
+typedef int (*cc_update_fn)(void *, const void *, unsigned int);
+typedef int (*cc_final_fn)(unsigned char *, void *);
+static pthread_once_t cc_stream_once = PTHREAD_ONCE_INIT;
+static cc_init_fn cc_init = NULL;
+static cc_update_fn cc_update = NULL;
+static cc_final_fn cc_final = NULL;
+/* CC_SHA256_CTX is 104 bytes; a larger buffer keeps the ABI assumption safe. */
+enum { CC_CONTEXT_BYTES = 256 };
+
+static void load_cc_stream_once(void) {
+    void *handle = dlopen("/usr/lib/system/libcommonCrypto.dylib", RTLD_LAZY);
+    if (!handle) handle = dlopen("/usr/lib/libSystem.dylib", RTLD_LAZY);
+    if (!handle) return;
+    cc_init = (cc_init_fn)dlsym(handle, "CC_SHA256_Init");
+    cc_update = (cc_update_fn)dlsym(handle, "CC_SHA256_Update");
+    cc_final = (cc_final_fn)dlsym(handle, "CC_SHA256_Final");
+}
+
+void *fx_c_sha256_stream_new(void) {
+    void *ctx;
+    if (pthread_once(&cc_stream_once, load_cc_stream_once) != 0) return NULL;
+    if (!cc_init || !cc_update || !cc_final) return NULL;
+    ctx = calloc(1, CC_CONTEXT_BYTES);
+    if (!ctx) return NULL;
+    if (cc_init(ctx) != 1) {
+        free(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+int fx_c_sha256_stream_update(void *ctx, const unsigned char *data, int n) {
+    if (!ctx || n < 0) return 1;
+    return cc_update(ctx, data, (unsigned int)n) == 1 ? 0 : 1;
+}
+
+int fx_c_sha256_stream_final(void *ctx, char *out_hex) {
+    unsigned char digest[32];
+    int ok;
+    if (!ctx) return 1;
+    ok = cc_final(digest, ctx) == 1;
+    free(ctx);
+    if (!ok) return 1;
+    hex_encode(digest, out_hex);
+    return 0;
+}
+
 int fx_c_sha256_digest(const unsigned char *data, int n, char *out_hex) {
     unsigned char digest[32];
     cc_sha256_fn fn = load_cc_sha256();
@@ -136,6 +195,19 @@ typedef unsigned char *(*openssl_sha256_fn)(const unsigned char *, size_t,
 static pthread_once_t openssl_once = PTHREAD_ONCE_INIT;
 static openssl_sha256_fn openssl_digest = NULL;
 
+typedef void *(*evp_ctx_new_fn)(void);
+typedef void (*evp_ctx_free_fn)(void *);
+typedef const void *(*evp_md_fn)(void);
+typedef int (*evp_init_fn)(void *, const void *, void *);
+typedef int (*evp_update_fn)(void *, const void *, size_t);
+typedef int (*evp_final_fn)(void *, unsigned char *, unsigned int *);
+static evp_ctx_new_fn evp_ctx_new = NULL;
+static evp_ctx_free_fn evp_ctx_free = NULL;
+static evp_md_fn evp_sha256 = NULL;
+static evp_init_fn evp_init = NULL;
+static evp_update_fn evp_update = NULL;
+static evp_final_fn evp_final = NULL;
+
 static void load_openssl_sha256_once(void) {
     void *handle = NULL;
     const char *libs[] = {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", NULL};
@@ -143,7 +215,14 @@ static void load_openssl_sha256_once(void) {
         handle = dlopen(libs[i], RTLD_LAZY | RTLD_LOCAL);
         if (handle) break;
     }
-    if (handle) openssl_digest = (openssl_sha256_fn)dlsym(handle, "SHA256");
+    if (!handle) return;
+    openssl_digest = (openssl_sha256_fn)dlsym(handle, "SHA256");
+    evp_ctx_new = (evp_ctx_new_fn)dlsym(handle, "EVP_MD_CTX_new");
+    evp_ctx_free = (evp_ctx_free_fn)dlsym(handle, "EVP_MD_CTX_free");
+    evp_sha256 = (evp_md_fn)dlsym(handle, "EVP_sha256");
+    evp_init = (evp_init_fn)dlsym(handle, "EVP_DigestInit_ex");
+    evp_update = (evp_update_fn)dlsym(handle, "EVP_DigestUpdate");
+    evp_final = (evp_final_fn)dlsym(handle, "EVP_DigestFinal_ex");
 }
 
 static openssl_sha256_fn load_openssl_sha256(void) {
@@ -160,6 +239,38 @@ int fx_c_sha256_digest(const unsigned char *data, int n, char *out_hex) {
     openssl_sha256_fn fn = load_openssl_sha256();
     if (!fn) return 1;
     if (!fn(data, (size_t)n, digest)) return 1;
+    hex_encode(digest, out_hex);
+    return 0;
+}
+
+void *fx_c_sha256_stream_new(void) {
+    void *ctx;
+    if (pthread_once(&openssl_once, load_openssl_sha256_once) != 0) return NULL;
+    if (!evp_ctx_new || !evp_ctx_free || !evp_sha256 || !evp_init || !evp_update ||
+        !evp_final)
+        return NULL;
+    ctx = evp_ctx_new();
+    if (!ctx) return NULL;
+    if (evp_init(ctx, evp_sha256(), NULL) != 1) {
+        evp_ctx_free(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+int fx_c_sha256_stream_update(void *ctx, const unsigned char *data, int n) {
+    if (!ctx || n < 0) return 1;
+    return evp_update(ctx, data, (size_t)n) == 1 ? 0 : 1;
+}
+
+int fx_c_sha256_stream_final(void *ctx, char *out_hex) {
+    unsigned char digest[32];
+    unsigned int length = 0;
+    int ok;
+    if (!ctx) return 1;
+    ok = evp_final(ctx, digest, &length) == 1 && length == 32;
+    evp_ctx_free(ctx);
+    if (!ok) return 1;
     hex_encode(digest, out_hex);
     return 0;
 }

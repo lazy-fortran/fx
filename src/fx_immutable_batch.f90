@@ -17,7 +17,8 @@ module fx_immutable_batch
     !! single-object path instead (same invariant, one sync set per blob).
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_ptr, &
         c_null_ptr, c_null_char, c_associated
-    use fx_hash, only: sha256_init, sha256_update, sha256_final, sha256_state_t
+    use fx_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+        sha256_stream_release, sha256_stream_t
     use fx_immutable_constants, only: IMMUTABLE_OK, IMMUTABLE_IO_ERROR, &
         IMMUTABLE_INVALID, IMMUTABLE_MISSING
     use fx_immutable_manifest, only: immutable_id_valid
@@ -239,7 +240,7 @@ contains
         integer, intent(out) :: ierr
         character(kind=c_char), allocatable :: bytes(:)
         character(len=HASH_LEN) :: digest
-        type(sha256_state_t) :: state
+        type(sha256_stream_t) :: state
         type(c_ptr) :: capture
         integer(c_long_long) :: offset, n
         integer(c_int) :: rc, ok
@@ -250,7 +251,7 @@ contains
             immutable_store_blob_path(store, object_id)//c_null_char, fd)
         if (.not. c_associated(capture)) return
         allocate (bytes(COPY_BLOCK))
-        call sha256_init(state)
+        call sha256_stream_init(state)
         offset = 0_c_long_long
         copied = .true.
         do
@@ -260,7 +261,7 @@ contains
                 copied = .false.
                 exit
             end if
-            call sha256_update(state, bytes, int(n))
+            call sha256_stream_update(state, bytes, int(n))
             if (c_write(capture, bytes, int(n, c_int)) /= 0_c_int) then
                 copied = .false.
                 exit
@@ -268,7 +269,12 @@ contains
             offset = offset + n
         end do
         digest = ''
-        if (copied) digest = sha256_final(state)
+        if (copied) then
+            digest = sha256_stream_final(state)
+            copied = len_trim(digest) > 0
+        else
+            call sha256_stream_release(state)
+        end if
         ok = 0_c_int
         if (copied .and. digest == object_id) ok = 1_c_int
         rc = c_stage_end(batch%handle, capture, fd, object_id//c_null_char, ok)

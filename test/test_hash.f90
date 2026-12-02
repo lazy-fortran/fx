@@ -9,7 +9,8 @@ program test_hash
         sha256_bytes, sha256_string, sha256_file, HASH_SIZE_LIMIT, &
         sha256_init, sha256_update, sha256_final, &
         sha256_hardware_available, sha256_hardware_digest, &
-        sha256_state_t, &
+        sha256_state_t, sha256_stream_t, sha256_stream_init, &
+        sha256_stream_update, sha256_stream_final, &
         hash_to_hex, hash_combine, &
         hash_state_init, hash_state_update, hash_state_final, &
         hash_state_t
@@ -35,6 +36,7 @@ program test_hash
     call test_hash_combine(suite)
     call test_hash_to_hex(suite)
     call test_incremental_hash(suite)
+    call test_sha256_stream(suite)
     cleanup_status = fx_test_remove_tree(root)
     call test_assert_equal_int(suite, 0, cleanup_status, 'remove owned hash fixture')
     call test_suite_summary(suite)
@@ -453,5 +455,36 @@ contains
         call test_assert(suite, h_incremental == h_full, &
             'incremental: empty matches fnv1a empty')
     end subroutine test_incremental_hash
+
+    subroutine test_sha256_stream(suite)
+        !! FIPS 180-2 vectors, fed in uneven pieces.
+        type(test_suite_t), intent(inout) :: suite
+        type(sha256_stream_t) :: stream
+        character(len=1) :: abc(3), block(1000)
+        integer :: i
+
+        abc = ['a', 'b', 'c']
+        call sha256_stream_init(stream)
+        call sha256_stream_update(stream, abc(1:1), 1)
+        call sha256_stream_update(stream, abc(2:3), 2)
+        call test_assert_equal_str(suite, &
+            'ba7816bf8f01cfea414140de5dae2223'// &
+            'b00361a396177a9cb410ff61f20015ad', sha256_stream_final(stream), &
+            'stream: abc in two pieces')
+        call sha256_stream_init(stream)
+        call test_assert_equal_str(suite, &
+            'e3b0c44298fc1c149afbf4c8996fb924'// &
+            '27ae41e4649b934ca495991b7852b855', sha256_stream_final(stream), &
+            'stream: empty message')
+        block = 'a'
+        call sha256_stream_init(stream)
+        do i = 1, 1000
+            call sha256_stream_update(stream, block, 1000)
+        end do
+        call test_assert_equal_str(suite, &
+            'cdc76e5c9914fb9281a1c7e284d73e67'// &
+            'f1809a48a497200e046d39ccc7112cd0', sha256_stream_final(stream), &
+            'stream: one million a')
+    end subroutine test_sha256_stream
 
 end program test_hash
