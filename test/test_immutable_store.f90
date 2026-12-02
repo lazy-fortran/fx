@@ -1,6 +1,6 @@
 program test_immutable_store
     use, intrinsic :: iso_fortran_env, only: int64
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long, c_null_char
     use fx_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
@@ -21,7 +21,7 @@ program test_immutable_store
         proc_watch_init, proc_watch_add, proc_watch_poll, proc_watch_close
     use fx_test_process, only: test_process_spawn, test_process_wait_once, &
         test_process_signal, test_process_identity, test_process_clock_ms, &
-        test_process_sleep_ms, test_hold_fsync
+        test_process_sleep_ms, test_hold_fsync, test_fsync_calls
     use fx_test_fs, only: fx_test_temp_root, fx_test_remove_tree
     use fx_path, only: path_dirname
     implicit none
@@ -97,6 +97,7 @@ program test_immutable_store
     call test_reuse_does_not_write(suite, store, source, object_id)
     call test_concurrent_publish(suite, store, root)
     call test_mkdir_race_sync(suite, root)
+    call test_existing_directories_sync_once(suite, root)
     call test_manifest_encoding(suite, object_id)
     call test_concurrent_manifest_parse(suite)
     call test_role_and_tree_manifests(suite, store, object_id, tree_id, sub_id)
@@ -281,6 +282,32 @@ contains
         call test_assert(s, exists, &
             'concurrent creators leave the requested directory available')
     end subroutine test_mkdir_race_sync
+
+    subroutine test_existing_directories_sync_once(s, base)
+        !! Every publication makes its whole store path; directories this
+        !! process already made durable cost no further fsync.
+        type(test_suite_t), intent(inout) :: s
+        character(len=*), intent(in) :: base
+        character(kind=c_char), allocatable :: c_path(:)
+        integer(c_long) :: before, first, repeated
+        integer :: i, failures
+
+        c_path = c_string(trim(base)//'/sync-once/a/b/c/d')
+        before = test_fsync_calls()
+        call test_assert_equal_int(s, 0, int(c_mkdirs(c_path)), &
+            'deep store path is created')
+        first = test_fsync_calls() - before
+        if (first == 0_c_long) return
+        failures = 0
+        before = test_fsync_calls()
+        do i = 1, 20
+            if (c_mkdirs(c_path) /= 0_c_int) failures = failures + 1
+        end do
+        repeated = test_fsync_calls() - before
+        call test_assert_equal_int(s, 0, failures, 'existing store path is accepted again')
+        call test_assert_equal_int(s, 0, int(repeated), &
+            'an existing path this process synced is not synced again')
+    end subroutine test_existing_directories_sync_once
 
     subroutine test_materialization_modes(s, cache, base, blob_id)
         type(test_suite_t), intent(inout) :: s

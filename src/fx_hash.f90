@@ -274,13 +274,25 @@ contains
         character(len=64) :: hex
 
         character(len=1), allocatable :: bytes(:)
+        character(kind=c_char) :: c_hex(64)
         integer :: i
 
+        call sha256_select_backend()
+        if (sha256_backend == 1) then
+            ! Hash the string in place; copying it byte by byte cost more
+            ! than the digest itself.
+            if (fx_c_sha256_digest(s, int(len(s), c_int), c_hex) == 0_c_int) then
+                do i = 1, 64
+                    hex(i:i) = c_hex(i)
+                end do
+                return
+            end if
+        end if
         allocate (bytes(len(s)))
         do i = 1, len(s)
             bytes(i) = s(i:i)
         end do
-        hex = sha256_bytes(bytes, len(s))
+        hex = sha256_scalar(bytes, len(s))
     end function sha256_string
 
     subroutine sha256_file(path, hex, ierr, max_bytes)
@@ -440,7 +452,6 @@ contains
         character(len=1), intent(in) :: data(n)
         character(len=64), intent(out) :: hex
 
-        character(kind=c_char), allocatable :: c_data(:)
         character(kind=c_char) :: c_hex(64)
         integer(c_int) :: status
         integer :: i
@@ -449,11 +460,7 @@ contains
         ok = .false.
         hex = ''
         if (sha256_backend /= 1) return
-        allocate (c_data(max(n, 1)))
-        do i = 1, n
-            c_data(i) = data(i)
-        end do
-        status = fx_c_sha256_digest(c_data, int(n, c_int), c_hex)
+        status = fx_c_sha256_digest(data, int(n, c_int), c_hex)
         if (status /= 0_c_int) return
         do i = 1, 64
             hex(i:i) = c_hex(i)

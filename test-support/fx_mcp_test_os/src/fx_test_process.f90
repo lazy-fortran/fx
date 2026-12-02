@@ -1,11 +1,12 @@
 module fx_test_process
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_null_char
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_int64_t, c_long, c_null_char
     implicit none
     private
     public :: test_process_spawn, test_process_spawn_piped, test_process_read
     public :: test_process_write, test_process_close, test_process_is_executable
     public :: test_process_wait_once, test_process_signal, test_process_identity
     public :: test_process_clock_ms, test_process_sleep_ms, test_hold_fsync
+    public :: test_fsync_calls
 
     type, public :: test_process_t
         integer :: pid = -1
@@ -14,6 +15,10 @@ module fx_test_process
     end type test_process_t
 
     interface
+        integer(c_long) function test_fsync_calls() &
+                bind(C, name='fx_test_fsync_calls')
+            import :: c_long
+        end function test_fsync_calls
         integer(c_int) function c_hold_fsync(held, ready, release) &
                 bind(C, name='fx_test_hold_fsync')
             import :: c_char, c_int

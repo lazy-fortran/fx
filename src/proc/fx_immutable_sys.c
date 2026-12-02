@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +200,49 @@ static int open_matching_parent(const char *src, const char *dst,
     return fd;
 }
 
+#ifndef _WIN32
+/* Directories this process has made durable, by device and inode. Every
+ * publication walks the whole store path; syncing each existing component
+ * again cost two fsyncs per component and publication. A directory that is
+ * removed and created again gets a new entry when this process creates it. */
+#define DURABLE_SLOTS 4096
+#define DURABLE_PROBES 32
+static _Atomic uint64_t durable_dirs[DURABLE_SLOTS];
+
+static uint64_t durable_key(const struct stat *st)
+{
+    uint64_t h = 1469598103934665603ULL;
+    uint64_t parts[2] = {(uint64_t)st->st_dev, (uint64_t)st->st_ino};
+    for (int i = 0; i < 2; ++i) {
+        for (int b = 0; b < 8; ++b) {
+            h ^= (parts[i] >> (8 * b)) & 0xffU;
+            h *= 1099511628211ULL;
+        }
+    }
+    return h ? h : 1;
+}
+
+static int durable_known(uint64_t key)
+{
+    for (int i = 0; i < DURABLE_PROBES; ++i) {
+        uint64_t v = atomic_load(&durable_dirs[(key + (uint64_t)i) % DURABLE_SLOTS]);
+        if (v == key) return 1;
+        if (v == 0) return 0;
+    }
+    return 0;
+}
+
+static void durable_mark(uint64_t key)
+{
+    for (int i = 0; i < DURABLE_PROBES; ++i) {
+        _Atomic uint64_t *slot = &durable_dirs[(key + (uint64_t)i) % DURABLE_SLOTS];
+        uint64_t expected = 0;
+        if (atomic_compare_exchange_strong(slot, &expected, key)) return;
+        if (expected == key) return;
+    }
+}
+#endif
+
 static int immutable_mkdirs(const char *path, int sync)
 {
 #ifdef _WIN32
@@ -208,7 +252,7 @@ static int immutable_mkdirs(const char *path, int sync)
     const char *cursor, *start;
     size_t n, length, used;
     struct stat st;
-    int fd, next, search_only = 0, next_search_only;
+    int fd, next, search_only = 0, next_search_only, created;
     if (path == NULL || (n = strlen(path)) == 0 || n >= sizeof(clean))
         return -1;
     memcpy(clean, path, n + 1);
@@ -233,9 +277,8 @@ static int immutable_mkdirs(const char *path, int sync)
         memcpy(component, start, length);
         component[length] = '\0';
         if (length == 1 && component[0] == '.') continue;
-        if (mkdirat(fd, component, 0777) != 0 && errno != EEXIST) {
-            goto fail;
-        }
+        created = mkdirat(fd, component, 0777) == 0;
+        if (!created && errno != EEXIST) goto fail;
         next = open_component(fd, component, *cursor == '\0', &next_search_only);
         if (next < 0 || fstat(next, &st) != 0 || !S_ISDIR(st.st_mode)) {
             if (next >= 0) close(next);
@@ -248,10 +291,11 @@ static int immutable_mkdirs(const char *path, int sync)
         memcpy(walked + used, component, length);
         used += length;
         walked[used] = '\0';
-        if (sync) {
+        if (sync && (created || !durable_known(durable_key(&st)))) {
             if (!next_search_only && fsync(next) != 0) { close(next); goto fail; }
             /* Another creator's mkdir may still await parent persistence. */
             if (!search_only && fsync(fd) != 0) { close(next); goto fail; }
+            if (!next_search_only && !search_only) durable_mark(durable_key(&st));
         }
         close(fd);
         fd = next;

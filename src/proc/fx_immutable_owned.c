@@ -373,6 +373,12 @@ static int retain_publication(owned_t *t, int cas)
     if (!fx_owned_same_entry(t->parent, t->name, t->published_fd)) return -1;
     return 0;
 }
+static int same_inode(int a, int b)
+{
+    struct stat sa, sb;
+    return fstat(a, &sa) == 0 && fstat(b, &sb) == 0 &&
+        sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
 static int publish_boundary(owned_t *t, int cas, int sync)
 {
     int rc;
@@ -400,8 +406,11 @@ static int publish_boundary(owned_t *t, int cas, int sync)
         rc = (errno == ENOTSUP || errno == EOPNOTSUPP) ? 2 : -1;
         goto done;
     }
+    /* finish_owned synced t->fd; only a distinct published inode (an
+     * Apple clone) still needs its own barrier. */
     if (retain_publication(t, cas) != 0 ||
-        (sync && fsync(t->published_fd) != 0)) {
+        (sync && !same_inode(t->fd, t->published_fd) &&
+         fsync(t->published_fd) != 0)) {
         rc = -1;
         goto done;
     }
@@ -457,7 +466,8 @@ int fx_owned_write(void *handle, const char *text, int count)
         if (n <= 0) return -1;
         offset += (int)n;
     }
-    return fsync(t->fd);
+    /* The publication syncs the payload once, after its final mode. */
+    return 0;
 }
 int fx_owned_copy_source(void *handle, const char *path)
 {
@@ -478,7 +488,7 @@ int fx_owned_copy_source(void *handle, const char *path)
             offset += written;
         }
     }
-    rc = fsync(t->fd);
+    rc = 0;
 done:
     if (input >= 0 && close(input) != 0) rc = -1;
     return rc;
