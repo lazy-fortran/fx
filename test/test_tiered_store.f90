@@ -95,7 +95,7 @@ contains
         type(action_result_store_t) :: ram
         type(action_result_evict_stats_t) :: stats
         character(len=32) :: name
-        integer :: i
+        integer :: i, n_kept
 
         ierr = fx_test_remove_tree(trim(ram_root))
         call tiered_write_store(trim(disk_root), store, ierr)
@@ -112,8 +112,14 @@ contains
         call tiered_read_store(trim(disk_root), 'hot', .false., ram, tier, ierr)
         call test_assert_equal_int(suite, TIER_RAM, tier, &
             'a hot result survives a scan of one-off results')
-        call tiered_read_store(trim(disk_root), 'scan-1', .false., ram, tier, ierr)
-        call test_assert(suite, tier /= TIER_RAM, 'one-off results are evicted first')
+        ! The one-off results share one age, so which of them go first is open.
+        n_kept = 0
+        do i = 1, 8
+            write (name, '(a,i0)') 'scan-', i
+            call tiered_read_store(trim(disk_root), trim(name), .false., ram, tier, ierr)
+            if (tier == TIER_RAM) n_kept = n_kept + 1
+        end do
+        call test_assert(suite, n_kept < 8, 'one-off results are evicted first')
     end subroutine test_scan_resistance
 
     subroutine publish_payload(target, key, seed)
