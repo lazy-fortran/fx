@@ -16,6 +16,7 @@ program test_action_result_evict
         action_result_store_init, action_result_publish_files, &
         action_result_lookup, action_result_action_key, action_result_evict, &
         action_result_evict_stats_t, action_result_store_policy, &
+        action_result_run_maintenance, &
         ACTION_RESULT_OK, ACTION_RESULT_MISSING
     implicit none
 
@@ -104,6 +105,7 @@ program test_action_result_evict
     call test_stale_and_dangling()
     call test_max_age()
     call test_non_durable()
+    call test_deferred_maintenance()
 
     ierr = fx_test_remove_tree(trim(root))
     call test_assert_equal_int(suite, 0, ierr, 'test root is removed')
@@ -207,6 +209,27 @@ contains
             exist=exists)
         call test_assert(suite, exists, 'a non-durable publication keeps its blob')
     end subroutine test_non_durable
+
+    subroutine test_deferred_maintenance()
+        !! A publication that finds maintenance due only records it; the
+        !! eviction runs in action_result_run_maintenance, once.
+        type(action_result_store_t) :: fresh
+        character(len=64) :: old_blob, old_tree, new_blob, new_tree
+        integer :: local_err
+
+        call action_result_store_init(fresh, trim(root)//'/deferred/v2', local_err, &
+            max_bytes=1_int64)
+        store = fresh
+        call publish(41, 'old', old_blob, old_tree)
+        call age_action(41, now - 172800_c_long_long)
+        call action_result_store_policy(interval_seconds=0_int64)
+        call publish(42, 'new', new_blob, new_tree)
+        call expect_hit(41, .true., 'a publication does not evict in place')
+        call age_action(41, now - 172800_c_long_long)
+        call action_result_run_maintenance()
+        call action_result_store_policy(interval_seconds=huge(0_int64))
+        call expect_hit(41, .false., 'deferred maintenance evicts the old record')
+    end subroutine test_deferred_maintenance
 
     subroutine test_stale_and_dangling()
         type(action_result_store_t) :: fresh

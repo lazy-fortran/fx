@@ -80,7 +80,8 @@ module fx_action_result_store
     public :: action_result_file_mode
     public :: action_result_retire, action_result_retire_key
     public :: action_result_maintenance_tick
-    public :: action_result_store_policy, action_result_evict
+    public :: action_result_store_policy, action_result_evict, &
+        action_result_run_maintenance
     public :: action_result_evict_stats_t
 
     !! Eviction outcome; bytes are allocated object bytes (blobs and trees).
@@ -98,6 +99,8 @@ module fx_action_result_store
     integer(int64), save :: policy_max_bytes = 10_int64 * 1024_int64**3
     integer(int64), save :: policy_grace = 3600_int64
     integer(int64), save :: policy_max_age = 0_int64
+    type(action_result_store_t), save :: pending(8)
+    integer, save :: n_pending = 0
     integer(int64), save :: policy_interval = 300_int64
     integer(int64), save :: policy_temp_age = 86400_int64
 
@@ -444,15 +447,43 @@ contains
 
     subroutine maybe_maintain_after_publish(store)
         !! Size housekeeping at most once per policy interval per store; its
-        !! status never affects the durable publish result.
+        !! status never affects the durable publish result. A publication only
+        !! records that a store is due: the eviction scans the whole store, so
+        !! it runs once, after the work (action_result_run_maintenance), not
+        !! in every thread of a parallel build.
         type(action_result_store_t), intent(in) :: store
-        type(action_result_evict_stats_t) :: stats
-        integer :: status
+        integer :: i
+        logical :: known
 
-        if (c_store_evict_due(store%root_dir//c_null_char, &
-            int(policy_interval, c_long_long)) /= 1_c_int) return
-        call action_result_evict(store, stats, status)
+        known = .false.
+        !$omp critical (fx_maintenance_pending)
+        do i = 1, n_pending
+            if (pending(i)%root_dir == store%root_dir) known = .true.
+        end do
+        if (.not. known .and. n_pending < size(pending)) then
+            if (c_store_evict_due(store%root_dir//c_null_char, &
+                int(policy_interval, c_long_long)) == 1_c_int) then
+                n_pending = n_pending + 1
+                pending(n_pending) = store
+            end if
+        end if
+        !$omp end critical (fx_maintenance_pending)
     end subroutine maybe_maintain_after_publish
+
+    subroutine action_result_run_maintenance()
+        !! Run the evictions publications found due. Call once the work is
+        !! done (at process exit); without the call they run in the next
+        !! process that publishes into the store after its interval.
+        type(action_result_evict_stats_t) :: stats
+        integer :: i, status
+
+        !$omp critical (fx_maintenance_pending)
+        do i = 1, n_pending
+            call action_result_evict(pending(i), stats, status)
+        end do
+        n_pending = 0
+        !$omp end critical (fx_maintenance_pending)
+    end subroutine action_result_run_maintenance
 
     subroutine action_result_retire(store, action_id, min_age_seconds, retired, ierr)
         !! Retire one action identified by its external action ID.
