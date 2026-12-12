@@ -70,6 +70,11 @@ module fx_tiered_store
             character(kind=c_char), intent(in) :: ram_root(*), own(*)
             integer(c_long_long), value :: max_age
         end function c_sweep_queues
+        integer(c_int) function c_create_token(path, text) &
+                bind(C, name='fx_tier_create_token')
+            import :: c_int, c_char
+            character(kind=c_char), intent(in) :: path(*), text(*)
+        end function c_create_token
         integer(c_int) function c_getpid() bind(C, name='getpid')
             import :: c_int
         end function c_getpid
@@ -167,33 +172,43 @@ contains
         !! deletion) gets a new one.
         character(len=*), intent(in) :: disk_root
         character(len=64) :: id
-        integer :: unit, ios, values(8)
+
+        id = read_or_create_epoch(disk_root)
+    end function epoch
+
+    function read_or_create_epoch(disk_root) result(id)
+        !! The store's token. A new one is linked into place complete, so a
+        !! concurrent reader never sees an empty or partial token.
+        character(len=*), intent(in) :: disk_root
+        character(len=64) :: id, fresh
+        integer :: status, values(8)
         character(len=:), allocatable :: path
 
         path = trim(disk_root)//'/ram-epoch'
+        id = read_token(path)
+        if (len_trim(id) > 0) return
+        call date_and_time(values=values)
+        write (fresh, '(i0,8(1x,i0))') c_uid(), values
+        fresh = sha256_string(trim(fresh)//trim(disk_root))
+        ! Whoever links first wins; everyone then reads the same complete token.
+        status = c_create_token(path//c_null_char, trim(fresh)//new_line('a')//c_null_char)
+        id = read_token(path)
+    end function read_or_create_epoch
+
+    function read_token(path) result(id)
+        character(len=*), intent(in) :: path
+        character(len=64) :: id
+        integer :: unit, ios
+
         id = ''
         open (newunit=unit, file=path, status='old', action='read', iostat=ios)
-        if (ios == 0) then
-            read (unit, '(a)', iostat=ios) id
-            close (unit)
-            if (len_trim(id) > 0) return
-        end if
-        call date_and_time(values=values)
-        write (id, '(i0,8(1x,i0))') c_uid(), values
-        id = sha256_string(trim(id)//trim(disk_root))
-        open (newunit=unit, file=path, status='new', action='write', iostat=ios)
-        if (ios == 0) then
-            write (unit, '(a)') trim(id)
-            close (unit)
-        else
-            ! Another process created it first; use its token.
-            open (newunit=unit, file=path, status='old', action='read', iostat=ios)
-            if (ios == 0) then
-                read (unit, '(a)', iostat=ios) id
-                close (unit)
-            end if
-        end if
-    end function epoch
+        if (ios /= 0) return
+        read (unit, '(a)', iostat=ios) id
+        close (unit)
+        if (ios /= 0) id = ''
+    end function read_token
+
+
 
     subroutine tiered_write_store(disk_root, store, ierr, disk_max_bytes)
         !! Where a new result goes: the RAM tier, else the disk store. Publish
@@ -307,25 +322,33 @@ contains
         character(len=*), intent(in) :: ram_root
         character(len=:), allocatable :: path
         integer(int64) :: clock
+        character(len=48) :: token
 
+        ! Compile threads queue concurrently; the first one names the queue.
+        !$omp critical (fx_persist_queue)
         if (.not. allocated(queue_token)) then
             call system_clock(clock)
-            allocate (character(len=48) :: queue_token)
-            write (queue_token, '(i0,a,i0)') c_getpid(), '-', clock
-            queue_token = trim(queue_token)
+            write (token, '(i0,a,i0)') c_getpid(), '-', clock
+            queue_token = trim(token)
         end if
         path = ram_root//'/.fx-persist-queue.'//queue_token
+        !$omp end critical (fx_persist_queue)
     end function own_queue
 
     subroutine queue_persist(ram_root, disk_root, key)
         character(len=*), intent(in) :: ram_root, disk_root, key
+        character(len=:), allocatable :: queue
         integer :: unit, ios
 
-        open (newunit=unit, file=own_queue(ram_root), position='append', &
-            action='write', iostat=ios)
-        if (ios /= 0) return
-        write (unit, '(a)', iostat=ios) trim(disk_root)//achar(9)//trim(key)
-        close (unit)
+        queue = own_queue(ram_root)
+        ! One appender at a time, so concurrent entries never overwrite.
+        !$omp critical (fx_persist_append)
+        open (newunit=unit, file=queue, position='append', action='write', iostat=ios)
+        if (ios == 0) then
+            write (unit, '(a)', iostat=ios) trim(disk_root)//achar(9)//trim(key)
+            close (unit)
+        end if
+        !$omp end critical (fx_persist_append)
     end subroutine queue_persist
 
     subroutine maybe_flush(ram_root)
@@ -337,6 +360,14 @@ contains
     end subroutine maybe_flush
 
     subroutine tiered_flush()
+        !! Run due store maintenance, then write every queued reused result to
+        !! its disk store; one flush at a time per process.
+        !$omp critical (fx_persist_flush)
+        call flush_own_queue()
+        !$omp end critical (fx_persist_flush)
+    end subroutine tiered_flush
+
+    subroutine flush_own_queue()
         !! Run due store maintenance, then write every queued reused result to
         !! its disk store in one batch. The queue is taken by rename, so
         !! concurrent flushers split it. Call at the end of a process.
@@ -355,8 +386,12 @@ contains
         status = c_sweep_queues(ram_root//c_null_char, STALE_QUEUE_AGE, &
             own_queue(ram_root)//c_null_char)
         batch = own_queue(ram_root)//'.batch'
-        if (c_rename(own_queue(ram_root)//c_null_char, &
-            trim(batch)//c_null_char) /= 0) return
+        ! Appenders write either before this rename (into the batch read
+        ! below) or after it (into a new queue), never into a file in flux.
+        !$omp critical (fx_persist_append)
+        status = c_rename(own_queue(ram_root)//c_null_char, trim(batch)//c_null_char)
+        !$omp end critical (fx_persist_append)
+        if (status /= 0) return
         call action_result_store_init(ram, ram_root, status)
         if (status /= 0) return
         ram%ram_tier = .true.
@@ -384,7 +419,7 @@ contains
         end do
         close (unit)
         status = c_unlink(trim(batch)//c_null_char)
-    end subroutine tiered_flush
+    end subroutine flush_own_queue
 
     subroutine copy_result(from, to, key, entries)
         type(action_result_store_t), intent(in) :: from, to
