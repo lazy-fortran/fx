@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <dirent.h>
+#include "fx_durability.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -490,7 +491,7 @@ static int unlink_object(gc_t *g, const object_t *o)
         st.st_ino == o->ino && st.st_size == o->size &&
         st.st_mtime == o->mtime) {
         rc = unlinkat(dir, o->id, 0);
-        if (rc == 0) rc = fsync(dir);
+        if (rc == 0) rc = fx_durable_fsync(dir);
     } else rc = -1;
     close(dir);
     return rc;

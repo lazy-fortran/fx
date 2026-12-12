@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <dirent.h>
+#include "fx_durability.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -133,11 +134,11 @@ int fx_action_maintenance_save(const char *root, int shard,
         if (chunk <= 0) { rc = -1; break; }
         written += (int)chunk;
     }
-    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    if (rc == 0 && fx_durable_fsync(fd) != 0) rc = -1;
     if (close(fd) != 0) rc = -1;
     if (rc == 0 && renameat(dfd, tmp, dfd, "action-maintenance.cursor") != 0)
         rc = -1;
-    if (rc == 0 && fsync(dfd) != 0) rc = -1;
+    if (rc == 0 && fx_durable_fsync(dfd) != 0) rc = -1;
     if (rc != 0) (void)unlinkat(dfd, tmp, 0);
     close(dfd);
     return rc;
