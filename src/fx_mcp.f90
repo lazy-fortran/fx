@@ -44,7 +44,7 @@ module fx_mcp
 
     public :: mcp_action_handler
     public :: mcp_server_init, mcp_server_add_action, mcp_server_run
-    public :: mcp_read_message, mcp_send_response
+    public :: mcp_read_message, mcp_send_response, mcp_input_buffered
     public :: mcp_make_initialize_response
     public :: mcp_make_tools_list_response
     public :: mcp_make_tool_text_response
@@ -60,6 +60,12 @@ module fx_mcp
             integer(c_int), intent(in), value :: capacity, timeout_ms
         end function input_bytes
     end interface
+
+
+    !! Input read from stdin but not yet returned as a message.
+    character(:), allocatable, save :: buffered, payload
+    integer, save :: content_length = -1, body_remaining = 0
+    logical, save :: saw_header = .false., discarding_line = .false.
 
 contains
 
@@ -190,6 +196,14 @@ contains
         end do
     end subroutine mcp_server_run
 
+    logical function mcp_input_buffered() result(pending)
+        !! Bytes of a further message, or part of one, are held in memory. A
+        !! server that replaces its process image must wait until none are.
+        pending = body_remaining > 0 .or. saw_header .or. discarding_line
+        if (allocated(buffered)) pending = pending .or. len(buffered) > 0
+        if (allocated(payload)) pending = pending .or. len(payload) > 0
+    end function mcp_input_buffered
+
     subroutine mcp_read_message(line, max_len, framing, eof, read_status, timeout_ms)
         character(len=*), intent(out) :: line
         integer, intent(in) :: max_len
@@ -197,9 +211,6 @@ contains
         logical, intent(out) :: eof
         integer, intent(out) :: read_status
         integer, intent(in), optional :: timeout_ms
-        character(:), allocatable, save :: buffered, payload
-        integer, save :: content_length = -1, body_remaining = 0
-        logical, save :: saw_header = .false., discarding_line = .false.
         character(kind=c_char) :: bytes(4096)
         character(len=4096) :: chunk
         character(:), allocatable :: text, length_text
