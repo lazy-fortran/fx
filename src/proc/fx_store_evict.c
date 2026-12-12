@@ -31,10 +31,11 @@ int fx_immutable_gc_supported(const char *root);
 
 #ifdef _WIN32
 int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
-                   long long grace, long long temp_age, long long *stats)
+                   long long grace, long long temp_age, long long max_age,
+                   long long *stats)
 {
     (void)root; (void)max_bytes; (void)low_bytes; (void)grace;
-    (void)temp_age; (void)stats;
+    (void)temp_age; (void)max_age; (void)stats;
     return -2;
 }
 #else
@@ -480,7 +481,8 @@ static int unlink_if_same(const char *root, const char *sub, const char *id,
 /* stats: [0] bytes before, [1] bytes after, [2] actions, [3] actions retired,
  * [4] objects deleted, [5] temps removed, [6] 1 when over the cap after. */
 int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
-                   long long grace, long long temp_age, long long *stats)
+                   long long grace, long long temp_age, long long max_age,
+                   long long *stats)
 {
     ev_t g;
     char (*tree_ids)[2][65] = NULL;
@@ -488,7 +490,7 @@ int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
     memset(&g, 0, sizeof(g));
     for (int i = 0; i < 7; ++i) stats[i] = 0;
     if (!root || max_bytes < 0 || low_bytes < 0 || low_bytes > max_bytes ||
-        grace < 0 || temp_age < 0) return -2;
+        grace < 0 || temp_age < 0 || max_age < 0) return -2;
     int supported = fx_immutable_gc_supported(root);
     if (supported <= 0) return supported == 0 ? -3 : -1;
     g.root = root;
@@ -501,7 +503,12 @@ int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
     stats[0] = stats[1] = g.total;
     if (scan_actions(&g, &tree_ids) != 0) goto done;
     stats[2] = (long long)g.nact;
-    if (g.total <= max_bytes) { rc = 0; goto done; }
+    /* Records unused for max_age go even under the cap (0: no age limit). */
+    if (max_age > 0 && max_age < grace) max_age = grace;
+    int aged = 0;
+    for (size_t i = 0; max_age > 0 && i < g.nact; ++i)
+        if (g.acts[i].mtime <= g.now - max_age) { aged = 1; break; }
+    if (g.total <= max_bytes && !aged) { rc = 0; goto done; }
 
     qsort(g.objs, g.nobj, sizeof(obj_t), cmp_obj);
     for (size_t i = 0; i < g.nact; ++i) {
@@ -522,13 +529,20 @@ int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
     size_t eligible = 0;
     while (eligible < g.nact && g.acts[eligible].mtime <= g.now - grace)
         ++eligible;
-    size_t lo = 0, hi = eligible;
-    if (retained_bytes(&g, eligible) > low_bytes) lo = hi = eligible;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (retained_bytes(&g, mid) <= low_bytes) hi = mid;
-        else lo = mid + 1;
+    size_t lo = 0, hi = 0;
+    if (g.total > max_bytes) {
+        hi = eligible;
+        if (retained_bytes(&g, eligible) > low_bytes) lo = hi = eligible;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (retained_bytes(&g, mid) <= low_bytes) hi = mid;
+            else lo = mid + 1;
+        }
     }
+    size_t expired = 0;
+    while (max_age > 0 && expired < eligible &&
+           g.acts[expired].mtime <= g.now - max_age) ++expired;
+    if (expired > lo) lo = expired;
     char apath[PATH_MAX];
     for (size_t i = 0; i < lo; ++i) {
         act_t *a = &g.acts[i];

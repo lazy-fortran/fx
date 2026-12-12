@@ -98,6 +98,7 @@ program test_action_result_evict
 
     call test_grace_and_pins()
     call test_stale_and_dangling()
+    call test_max_age()
 
     ierr = fx_test_remove_tree(trim(root))
     call test_assert_equal_int(suite, 0, ierr, 'test root is removed')
@@ -145,6 +146,32 @@ contains
         call test_assert(suite, stats%over_cap, &
             'cap stays soft while protected data exceeds it')
     end subroutine test_grace_and_pins
+
+    subroutine test_max_age()
+        type(action_result_store_t) :: fresh
+        character(len=64) :: stale_blob, stale_tree, recent_blob, recent_tree
+        integer :: local_err
+
+        call action_result_store_init(fresh, trim(root)//'/age/v2', local_err)
+        store = fresh
+        call publish(21, 'stale', stale_blob, stale_tree)
+        call publish(22, 'recent', recent_blob, recent_tree)
+        call age_action(21, now - 40_c_long_long * 86400_c_long_long)
+        call age_action(22, now - 2_c_long_long * 86400_c_long_long)
+        call action_result_store_policy(max_age_seconds=30_int64 * 86400_int64)
+        call action_result_evict(store, stats, local_err, max_bytes=0_int64)
+        call action_result_store_policy(max_age_seconds=0_int64)
+        call test_assert_equal_int(suite, ACTION_RESULT_OK, local_err, &
+            'age-limited run succeeds')
+        call test_assert(suite, stats%actions_retired == 1, &
+            'only the record older than the age limit is retired')
+        inquire (file=immutable_store_blob_path(store%objects, stale_blob), &
+            exist=exists)
+        call test_assert(suite, .not. exists, &
+            'an expired record loses its objects below the cap')
+        call expect_hit(21, .false., 'record unused beyond the age limit goes')
+        call expect_hit(22, .true., 'record used within the age limit stays')
+    end subroutine test_max_age
 
     subroutine test_stale_and_dangling()
         type(action_result_store_t) :: fresh
