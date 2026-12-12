@@ -26,6 +26,10 @@ program test_action_result_evict
             character(kind=c_char), intent(in) :: path(*)
             integer(c_long_long), value :: mtime
         end function set_mtime
+        integer(c_int) function c_unlink(path) bind(C, name='unlink')
+            import c_char, c_int
+            character(kind=c_char), intent(in) :: path(*)
+        end function c_unlink
         integer(c_long_long) function unix_time() bind(C, name='fx_c_unix_time')
             import c_long_long
         end function unix_time
@@ -178,12 +182,25 @@ contains
         !! Without fsync barriers a publication is still read back whole.
         type(action_result_store_t) :: fresh
         character(len=64) :: quick_blob, quick_tree
-        integer :: local_err
+        integer :: local_err, unit, blob_size
 
         call action_result_store_init(fresh, trim(root)//'/quick/v2', local_err)
         store = fresh
         call action_result_store_policy(durable=.false.)
         call publish(31, 'quick', quick_blob, quick_tree)
+        ! A crash without fsync may leave the blob short; republishing the
+        ! same content replaces it.
+        local_err = c_unlink(immutable_store_blob_path(store%objects, quick_blob) &
+            //c_null_char)
+        open (newunit=unit, file=immutable_store_blob_path(store%objects, &
+            quick_blob), status='new', action='write')
+        write (unit, '(a)') 'short'
+        close (unit)
+        call publish(32, 'quick', quick_blob, quick_tree)
+        inquire (file=immutable_store_blob_path(store%objects, quick_blob), &
+            size=blob_size)
+        call test_assert(suite, blob_size == PAYLOAD, &
+            'a non-durable store replaces a damaged blob')
         call action_result_store_policy(durable=.true.)
         call expect_hit(31, .true., 'a non-durable publication is found')
         inquire (file=immutable_store_blob_path(store%objects, quick_blob), &
