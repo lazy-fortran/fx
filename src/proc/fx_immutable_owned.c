@@ -44,9 +44,14 @@ typedef struct {
 static _Atomic unsigned long serial;
 static int dir_flags(void) { return O_RDONLY | O_DIRECTORY | O_NOFOLLOW; }
 
-/* Cache verified bytes only while the complete descriptor identity is stable. */
-#define HASH_MEMO_CAP 131072u
-static struct { long long key[7]; char digest[64]; } hash_memo[HASH_MEMO_CAP];
+/* Cache verified bytes only while the complete descriptor identity is stable.
+   The table lives on the heap, grows to stay at most half full, and stops
+   growing at HASH_MEMO_MAX entries, where a probe chain may evict. */
+#define HASH_MEMO_MIN 1024u
+#define HASH_MEMO_MAX 131072u
+typedef struct { long long key[7]; char digest[64]; } hash_memo_t;
+static hash_memo_t *hash_memo;
+static unsigned hash_memo_cap, hash_memo_used;
 static atomic_flag hash_memo_lock = ATOMIC_FLAG_INIT;
 static int content_key(int fd, long long key[7])
 {
@@ -62,22 +67,54 @@ static int content_key(int fd, long long key[7])
 #endif
     return 0;
 }
-static unsigned memo_home(const long long key[7])
+static unsigned memo_home(const long long key[7], unsigned cap)
 {
     uint64_t h = (uint64_t)key[0] ^ (uint64_t)key[1];
     h ^= h >> 33; h *= UINT64_C(0xff51afd7ed558ccd); h ^= h >> 33;
-    return (unsigned)h & (HASH_MEMO_CAP - 1);
+    return (unsigned)h & (cap - 1);
+}
+/* Slot of key in table, or the free slot or victim where it belongs. */
+static unsigned memo_slot(const hash_memo_t *table, unsigned cap,
+                          const long long key[7])
+{
+    unsigned home = memo_home(key, cap), slot = home;
+    for (unsigned i = 0; i < 16; ++i) {
+        slot = (home + i) & (cap - 1);
+        if (!table[slot].digest[0] ||
+            memcmp(table[slot].key, key, sizeof(table[slot].key)) == 0) return slot;
+    }
+    return home;
+}
+/* Caller holds the lock. A failed allocation keeps the current table. */
+static void memo_reserve(void)
+{
+    unsigned cap = hash_memo_cap ? hash_memo_cap * 2 : HASH_MEMO_MIN;
+    hash_memo_t *table;
+    if (hash_memo_cap && (2 * (hash_memo_used + 1) <= hash_memo_cap ||
+                          hash_memo_cap >= HASH_MEMO_MAX)) return;
+    table = calloc(cap, sizeof(*table));
+    if (table == NULL) return;
+    hash_memo_used = 0;
+    for (unsigned i = 0; i < hash_memo_cap; ++i) {
+        if (!hash_memo[i].digest[0]) continue;
+        unsigned slot = memo_slot(table, cap, hash_memo[i].key);
+        if (!table[slot].digest[0]) hash_memo_used++;
+        table[slot] = hash_memo[i];
+    }
+    free(hash_memo);
+    hash_memo = table;
+    hash_memo_cap = cap;
 }
 int fx_owned_hash_memo_get(int fd, long long key[7], char digest[64])
 {
     int found = 0;
     if (content_key(fd, key) != 0) return -1;
     while (atomic_flag_test_and_set(&hash_memo_lock)) {}
-    for (unsigned i = 0, home = memo_home(key); i < 16; ++i) {
-        unsigned slot = (home + i) & (HASH_MEMO_CAP - 1);
-        if (!hash_memo[slot].digest[0]) break;
-        if (memcmp(hash_memo[slot].key, key, sizeof(hash_memo[slot].key)) == 0) {
-            memcpy(digest, hash_memo[slot].digest, 64); found = 1; break;
+    if (hash_memo_cap) {
+        unsigned slot = memo_slot(hash_memo, hash_memo_cap, key);
+        if (hash_memo[slot].digest[0] &&
+            memcmp(hash_memo[slot].key, key, sizeof(hash_memo[slot].key)) == 0) {
+            memcpy(digest, hash_memo[slot].digest, 64); found = 1;
         }
     }
     atomic_flag_clear(&hash_memo_lock);
@@ -86,17 +123,16 @@ int fx_owned_hash_memo_get(int fd, long long key[7], char digest[64])
 int fx_owned_hash_memo_put(int fd, const long long key[7], const char digest[64])
 {
     long long after[7];
-    unsigned home = memo_home(key), slot = home;
     if (content_key(fd, after) != 0) return -1;
     if (memcmp(key, after, sizeof(after))) return 1;
     while (atomic_flag_test_and_set(&hash_memo_lock)) {}
-    for (unsigned i = 0; i < 16; ++i) {
-        slot = (home + i) & (HASH_MEMO_CAP - 1);
-        if (!hash_memo[slot].digest[0] ||
-            memcmp(hash_memo[slot].key, key, sizeof(after)) == 0) break;
+    memo_reserve();
+    if (hash_memo_cap) {
+        unsigned slot = memo_slot(hash_memo, hash_memo_cap, key);
+        if (!hash_memo[slot].digest[0]) hash_memo_used++;
+        memcpy(hash_memo[slot].key, key, sizeof(after));
+        memcpy(hash_memo[slot].digest, digest, 64);
     }
-    memcpy(hash_memo[slot].key, key, sizeof(after));
-    memcpy(hash_memo[slot].digest, digest, 64);
     atomic_flag_clear(&hash_memo_lock);
     return 0;
 }
