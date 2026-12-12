@@ -81,12 +81,33 @@ program test_tiered_store
     call test_assert_equal_int(suite, TIER_NONE, tier, 'an unknown key misses')
 
     call test_scan_resistance()
+    call test_flush_keeps_deleted_store_deleted()
 
     ierr = fx_test_remove_tree(trim(root))
     call test_suite_summary(suite)
     call test_suite_exit(suite)
 
 contains
+
+    subroutine test_flush_keeps_deleted_store_deleted()
+        !! A result queued for a disk store that is deleted before the flush
+        !! (a removed cache directory) must not bring that store back.
+        type(action_result_store_t) :: ram
+        character(len=512) :: gone_root
+        logical :: exists
+
+        gone_root = trim(root)//'/gone/store'
+        call tiered_write_store(trim(gone_root), ram, ierr)
+        call action_result_publish_files(ram, tiered_key(trim(gone_root), ram, 'gone'), &
+            source, entry, result_id, ierr)
+        call tiered_read_store(trim(gone_root), 'gone', .true., ram, tier, ierr)
+        call test_assert_equal_int(suite, TIER_RAM, tier, 'the reused result is queued')
+        ierr = fx_test_remove_tree(trim(root)//'/gone')
+        call tiered_flush()
+        inquire (file=trim(root)//'/gone/.', exist=exists)
+        call test_assert(suite, .not. exists, &
+            'a flush does not recreate a deleted disk store')
+    end subroutine test_flush_keeps_deleted_store_deleted
 
     subroutine test_scan_resistance()
         !! One reused (hot) result and many newer one-off results over the cap,
