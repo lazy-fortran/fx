@@ -21,7 +21,8 @@ module fx_tiered_store
     use fx_immutable_store, only: immutable_store_blob_path
     use fx_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_lookup, &
-        action_result_publish_files, action_result_action_key, ACTION_RESULT_OK
+        action_result_publish_files, action_result_action_key, &
+        action_result_run_maintenance, ACTION_RESULT_OK
     implicit none
     private
 
@@ -311,8 +312,9 @@ contains
     end subroutine maybe_flush
 
     subroutine tiered_flush()
-        !! Write every queued reused result to its disk store in one batch.
-        !! The queue is taken by rename, so concurrent flushers split it.
+        !! Run due store maintenance, then write every queued reused result to
+        !! its disk store in one batch. The queue is taken by rename, so
+        !! concurrent flushers split it. Call at the end of a process.
         character(len=:), allocatable :: ram_root
         character(len=4096) :: batch, line
         type(action_result_store_t) :: ram, disk
@@ -320,6 +322,8 @@ contains
         character(len=64) :: result_id
         integer :: unit, ios, tab, status
 
+        ! Store evictions found due during the work run here, after it.
+        call action_result_run_maintenance()
         call tiered_ram_root('', ram_root)
         if (len(ram_root) == 0) return
         write (batch, '(a,i0)') ram_root//'/.fx-persist-batch-', c_getpid()
