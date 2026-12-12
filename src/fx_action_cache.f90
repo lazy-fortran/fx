@@ -15,11 +15,12 @@ module fx_action_cache
         action_result_read_lookup, action_result_read_release, &
         action_result_store_init, &
         action_result_manifest_preview, action_result_preview_confirm, &
-        action_result_publish_files, action_result_lookup, &
+        action_result_lookup, &
         action_result_materialize_blob, action_result_file_mode, &
         action_result_compile_action_key, &
         ACTION_RESULT_OK
-    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key_into
+    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key_into, &
+        tiered_publish_files
     implicit none
     private
 
@@ -407,7 +408,6 @@ contains
 
     subroutine cache_store_action(c, action_id, obj_path, mod_dir, module_names, &
             output_id, ierr, smod_names)
-        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, obj_path, mod_dir, module_names(:)
         character(len=HASH_LEN), intent(out) :: output_id
@@ -452,10 +452,8 @@ contains
         end do
         call write_result_store(c, result_store, store_ierr)
         if (store_ierr /= 0) return
-        call tiered_key_into(trim(c%root_dir)//'/store/v2', result_store, action_id, tier_key)
-        call action_result_publish_files(result_store, &
-            tier_key, &
-            sources(:n_entries), entries(:n_entries), output_id, store_ierr)
+        call tiered_publish_files(trim(c%root_dir)//'/store/v2', result_store, &
+            action_id, sources(:n_entries), entries(:n_entries), output_id, store_ierr)
         if (store_ierr == ACTION_RESULT_OK) ierr = 0
     end subroutine cache_store_action
 
@@ -512,7 +510,6 @@ contains
 
     subroutine cache_store_binary(c, action_id, bin_path, ierr)
         !! Publish the complete executable bytes as an immutable action result.
-        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, bin_path
         integer, intent(out) :: ierr
@@ -536,10 +533,8 @@ contains
         entry(1) = result_entry('program', 'executable', mode)
         allocate (character(len=len(bin_path)) :: sources(1))
         sources(1) = bin_path
-        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
-        call action_result_publish_files(store, tier_key, &
-            sources, entry, &
-            result_id, ierr)
+        call tiered_publish_files(trim(c%root_dir)//'/store/v2', store, action_id, &
+            sources, entry, result_id, ierr)
     end subroutine cache_store_binary
 
     subroutine cache_binary_matches(c, action_id, bin_path, matches)
