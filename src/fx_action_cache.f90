@@ -19,6 +19,7 @@ module fx_action_cache
         action_result_materialize_blob, action_result_file_mode, &
         action_result_compile_action_key, &
         ACTION_RESULT_OK
+    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key
     implicit none
     private
 
@@ -97,22 +98,39 @@ contains
 
         hit = .false.
         if (len_trim(key) == 0) return
-        call init_result_store(c, store, init_status)
+        call read_result_store(c, key, .false., store, init_status)
         if (init_status /= 0) return
-        call action_result_lookup(store, key, entries, result_id, ierr)
+        call action_result_lookup(store, tiered_key(trim(c%root_dir)//'/store/v2', store, key), entries, &
+            result_id, ierr)
         hit = ierr == ACTION_RESULT_OK
     end function cache_lookup
 
-    subroutine init_result_store(c, store, ierr)
+    subroutine read_result_store(c, key, use, store, ierr)
+        !! The cache tier holding key; see fx_tiered_store. use=.true. marks a
+        !! restore, which persists a RAM result to disk on its second use.
+        type(cache_t), intent(in) :: c
+        character(len=*), intent(in) :: key
+        logical, intent(in) :: use
+        type(action_result_store_t), intent(out) :: store
+        integer, intent(out) :: ierr
+        integer :: tier
+
+        ierr = 1
+        if (.not. c%initialized) return
+        call tiered_read_store(trim(c%root_dir)//'/store/v2', key, use, store, &
+            tier, ierr)
+    end subroutine read_result_store
+
+    subroutine write_result_store(c, store, ierr)
+        !! New results go to the RAM tier; the disk sees them only on reuse.
         type(cache_t), intent(in) :: c
         type(action_result_store_t), intent(out) :: store
         integer, intent(out) :: ierr
-        character(len=512) :: root
+
         ierr = 1
         if (.not. c%initialized) return
-        root = trim(c%root_dir)//'/store/v2'
-        call action_result_store_init(store, trim(root), ierr)
-    end subroutine init_result_store
+        call tiered_write_store(trim(c%root_dir)//'/store/v2', store, ierr)
+    end subroutine write_result_store
 
     subroutine lookup_result_read(store, action_id, read, entries, &
             result_id, ierr)
@@ -305,7 +323,7 @@ contains
         if (.not. c%initialized) return
         if (len_trim(action_id) == 0) return
 
-        call init_result_store(c, store, init_status)
+        call read_result_store(c, action_id, .true., store, init_status)
         if (init_status /= 0) return
 
         call action_result_manifest_preview(store, action_id, entries, &
@@ -337,7 +355,8 @@ contains
             end if
         end if
 
-        call lookup_result_read(store, action_id, read, entries, &
+        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+            read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
         if (.not. valid_compile_entries(entries)) then
@@ -426,9 +445,10 @@ contains
             sources(n_entries) = trim(mod_dir)//'/'//name//'.smod'
             entries(n_entries) = result_entry('smod-'//name, 'smod', 420)
         end do
-        call init_result_store(c, result_store, store_ierr)
+        call write_result_store(c, result_store, store_ierr)
         if (store_ierr /= 0) return
-        call action_result_publish_files(result_store, action_id, &
+        call action_result_publish_files(result_store, &
+            tiered_key(trim(c%root_dir)//'/store/v2', result_store, action_id), &
             sources(:n_entries), entries(:n_entries), output_id, store_ierr)
         if (store_ierr == ACTION_RESULT_OK) ierr = 0
     end subroutine cache_store_action
@@ -452,9 +472,10 @@ contains
         if (.not. c%initialized) return
         if (len_trim(action_id) == 0) return
 
-        call init_result_store(c, store, init_status)
+        call read_result_store(c, action_id, .false., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, action_id, read, entries, &
+        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+            read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
         n = 0
@@ -492,7 +513,7 @@ contains
         character(len=:), allocatable :: sources(:)
         integer :: mode, init_status
 
-        call init_result_store(c, store, init_status)
+        call write_result_store(c, store, init_status)
         ! A nonzero ierr is the failing store status (at least 1), so callers
         ! can report which store step failed.
         ierr = max(init_status, 1)
@@ -506,7 +527,8 @@ contains
         entry(1) = result_entry('program', 'executable', mode)
         allocate (character(len=len(bin_path)) :: sources(1))
         sources(1) = bin_path
-        call action_result_publish_files(store, action_id, sources, entry, &
+        call action_result_publish_files(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+            sources, entry, &
             result_id, ierr)
     end subroutine cache_store_binary
 
@@ -526,9 +548,10 @@ contains
 
         matches = .false.
         if (len_trim(action_id) == 0) return
-        call init_result_store(c, store, init_status)
+        call read_result_store(c, action_id, .false., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, action_id, read, entries, &
+        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+            read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
         if (size(entries) == 1) then
@@ -562,9 +585,10 @@ contains
 
         restored = .false.
         if (len_trim(action_id) == 0) return
-        call init_result_store(c, store, init_status)
+        call read_result_store(c, action_id, .true., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, action_id, read, entries, &
+        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+            read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
         if (size(entries) == 1) then

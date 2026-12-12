@@ -74,6 +74,7 @@ typedef struct {
     ino_t ino;
     long trees[2];
     int ntrees, retired;
+    int hot; /* reused: protected segment, evicted after every cold record */
 } act_t;
 
 typedef struct {
@@ -375,6 +376,11 @@ static int scan_actions(ev_t *g, char (**tree_ids)[2][65])
             a->mtime = st.st_mtime;
             a->dev = st.st_dev;
             a->ino = st.st_ino;
+            {
+                char hot[80];
+                snprintf(hot, sizeof(hot), "%s.hot", e->d_name);
+                a->hot = faccessat(sd, hot, F_OK, 0) == 0;
+            }
             /* -1: unparseable, retired once older than grace. */
             a->ntrees = parse_record(data, a->id, (*tree_ids)[g->nact]);
             (void)size;
@@ -390,6 +396,8 @@ static int scan_actions(ev_t *g, char (**tree_ids)[2][65])
 static int cmp_act(const void *l, const void *r)
 {
     const act_t *a = l, *b = r;
+    /* Segmented LRU: one-off (cold) records go before any reused one. */
+    if (a->hot != b->hot) return a->hot ? 1 : -1;
     if (a->mtime != b->mtime) return a->mtime < b->mtime ? -1 : 1;
     return strcmp(a->id, b->id);
 }
@@ -553,7 +561,13 @@ int fx_store_evict(const char *root, long long max_bytes, long long low_bytes,
         /* A record read (touched) or rewritten since the scan stays. */
         if (lstat(apath, &st) != 0 || st.st_ino != a->ino ||
             st.st_dev != a->dev || st.st_mtime != a->mtime) continue;
-        if (unlink(apath) == 0) { a->retired = 1; ++stats[3]; }
+        if (unlink(apath) == 0) {
+            a->retired = 1;
+            ++stats[3];
+            char hot[PATH_MAX + 8];
+            snprintf(hot, sizeof(hot), "%s.hot", apath);
+            (void)unlink(hot);
+        }
     }
     /* Unparseable records older than grace are garbage too. */
     for (size_t i = lo; i < eligible; ++i) {

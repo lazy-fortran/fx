@@ -39,6 +39,10 @@ module fx_action_result_store
         type(immutable_store_t) :: objects
         character(len=:), allocatable :: root_dir
         logical :: initialized = .false.
+        !! Size cap of this store; 0 uses the process policy.
+        integer(int64) :: max_bytes = 0_int64
+        !! Set by fx_tiered_store for its RAM tier, whose keys are namespaced.
+        logical :: ram_tier = .false.
     end type action_result_store_t
 
     !! A read handle names one action; it holds no lease or lock.
@@ -239,15 +243,17 @@ module fx_action_result_store
 
 contains
 
-    subroutine action_result_store_init(store, root_dir, ierr)
+    subroutine action_result_store_init(store, root_dir, ierr, max_bytes)
         type(action_result_store_t), intent(out) :: store
         character(len=*), intent(in) :: root_dir
         integer, intent(out) :: ierr
+        integer(int64), intent(in), optional :: max_bytes
 
         call immutable_store_init(store%objects, trim(root_dir), ierr)
         if (ierr /= IMMUTABLE_OK) return
         store%root_dir = store%objects%root_dir
         store%initialized = .true.
+        if (present(max_bytes)) store%max_bytes = max(0_int64, max_bytes)
     end subroutine action_result_store_init
 
     subroutine action_result_put_blob(store, source_path, blob_id, ierr)
@@ -417,6 +423,7 @@ contains
         ierr = ACTION_RESULT_INVALID
         if (.not. store%initialized) return
         cap = int(policy_max_bytes, c_long_long)
+        if (store%max_bytes > 0_int64) cap = int(store%max_bytes, c_long_long)
         if (present(max_bytes)) cap = int(max(0_int64, max_bytes), c_long_long)
         if (cap == 0_c_long_long) cap = huge(cap)
         rc = c_store_evict(store%root_dir//c_null_char, cap, &
