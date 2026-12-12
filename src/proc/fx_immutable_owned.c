@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
+#include "fx_durability.h"
 #include <fcntl.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -316,7 +317,7 @@ static int publish_by_copy(owned_t *t)
     if (copy < 0) return -1;
     rc = copy_fd(t->fd, copy);
     if (rc == 0) rc = fchmod(copy, st.st_mode & 07777);
-    if (rc == 0) rc = fsync(copy);
+    if (rc == 0) rc = fx_durable_fsync(copy);
     if (rc == 0) rc = linkat(t->parent, temp, t->parent, t->name, 0);
     saved = errno;
     (void)unlinkat(t->parent, temp, 0);
@@ -399,7 +400,7 @@ static int publish_boundary(owned_t *t, int cas, int sync)
         rc = publish_owned_file(t, cas);
     }
     if (rc != 0) {
-        if (cas && errno == EEXIST && (!sync || fsync(t->parent) == 0)) {
+        if (cas && errno == EEXIST && (!sync || fx_durable_fsync(t->parent) == 0)) {
             rc = 1;
             goto done;
         }
@@ -410,11 +411,11 @@ static int publish_boundary(owned_t *t, int cas, int sync)
      * Apple clone) still needs its own barrier. */
     if (retain_publication(t, cas) != 0 ||
         (sync && !same_inode(t->fd, t->published_fd) &&
-         fsync(t->published_fd) != 0)) {
+         fx_durable_fsync(t->published_fd) != 0)) {
         rc = -1;
         goto done;
     }
-    rc = sync ? fsync(t->parent) : 0;
+    rc = sync ? fx_durable_fsync(t->parent) : 0;
 done:
     return rc;
 }
@@ -428,7 +429,7 @@ static int finish_owned(owned_t *t, int mode, int cas, int sync)
         if (!fx_owned_same_entry(t->parent, t->temp, t->staging) ||
             !fx_owned_same_entry(t->staging, "payload", t->fd)) return -1;
     }
-    if (fchmod(t->fd, (mode_t)mode) != 0 || (sync && fsync(t->fd) != 0))
+    if (fchmod(t->fd, (mode_t)mode) != 0 || (sync && fx_durable_fsync(t->fd) != 0))
         return -1;
     rc = publish_boundary(t, cas, sync);
     return rc;
@@ -452,7 +453,7 @@ int fx_owned_reject(void *handle)
      * (a later miss), never exposes wrong bytes, as readers verify hashes. */
     if (fx_owned_same_entry(t->parent, t->name, t->published_fd)) {
         if (unlinkat(t->parent, t->name, 0) != 0 && errno != ENOENT) rc = -1;
-        else { t->published = 0; rc = fsync(t->parent); }
+        else { t->published = 0; rc = fx_durable_fsync(t->parent); }
     }
     return rc;
 }
@@ -535,7 +536,7 @@ void fx_owned_dispose(void *handle)
     close(t->parent);
     free(t);
 }
-int fx_owned_sync(int fd) { return fsync(fd); }
+int fx_owned_sync(int fd) { return fx_durable_fsync(fd); }
 int fx_owned_close(int fd) { return close(fd); }
 int fx_owned_file_info(int fd, long long *size, long long *mtime, long long *inode)
 {
@@ -579,7 +580,7 @@ typedef struct {
 } batch_t;
 
 #if defined(__linux__) && !defined(FX_BATCH_EAGER)
-static int batch_barrier(batch_t *b) { return syncfs(b->root); }
+static int batch_barrier(batch_t *b) { return fx_durable_syncfs(b->root); }
 #define BATCH_DEFERRED 1
 #else
 static int batch_barrier(batch_t *b) { (void)b; return 0; }

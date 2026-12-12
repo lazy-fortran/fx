@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <errno.h>
+#include "fx_durability.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -50,7 +51,7 @@ static int sync_dir(const char *path)
 {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return -1;
-    int rc = fsync(fd);
+    int rc = fx_durable_fsync(fd);
     close(fd);
     return rc;
 }
@@ -616,7 +617,7 @@ static int write_snapshot(const char *dir, uint64_t epoch, char **rows,
             ++i;
         }
     }
-    if (flush_snapshot(&writer, fd) != 0 || fsync(fd) != 0) goto done;
+    if (flush_snapshot(&writer, fd) != 0 || fx_durable_fsync(fd) != 0) goto done;
     if (close(fd) != 0) { fd = -1; goto failed; }
     fd = -1;
     if (rename(temp, path) != 0 || sync_dir(dir) != 0) goto failed;

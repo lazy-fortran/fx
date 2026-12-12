@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include "fx_durability.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <stdatomic.h>
@@ -150,7 +151,7 @@ static int sync_dir(const char *path)
     int fd = open_existing_directory(path);
     int rc;
     if (fd < 0) return -1;
-    rc = fsync(fd);
+    rc = fx_durable_fsync(fd);
     close(fd);
     return rc;
 }
@@ -292,9 +293,9 @@ static int immutable_mkdirs(const char *path, int sync)
         used += length;
         walked[used] = '\0';
         if (sync && (created || !durable_known(durable_key(&st)))) {
-            if (!next_search_only && fsync(next) != 0) { close(next); goto fail; }
+            if (!next_search_only && fx_durable_fsync(next) != 0) { close(next); goto fail; }
             /* Another creator's mkdir may still await parent persistence. */
-            if (!search_only && fsync(fd) != 0) { close(next); goto fail; }
+            if (!search_only && fx_durable_fsync(fd) != 0) { close(next); goto fail; }
             if (!next_search_only && !search_only) durable_mark(durable_key(&st));
         }
         close(fd);
@@ -434,7 +435,7 @@ int fx_immutable_chmod_sync(const char *path, int mode)
     /* Keep the already-open descriptor across chmod; a clone may begin
        read-only, and mode 000 must not prevent the durability barrier. */
     if (fchmod(fd, (mode_t)(mode & 0777)) != 0) { close(fd); return -1; }
-    rc = fsync(fd);
+    rc = fx_durable_fsync(fd);
     close(fd);
     return rc;
 }
@@ -577,14 +578,14 @@ int fx_immutable_publish_tree(const char *tmp, const char *dst)
 #endif
     if (rc != 0) {
         if (errno == EEXIST) {
-            rc = fsync(dirfd);
+            rc = fx_durable_fsync(dirfd);
             close(dirfd);
             return rc == 0 ? 1 : -1;
         }
         close(dirfd);
         return -1;
     }
-    rc = fsync(dirfd);
+    rc = fx_durable_fsync(dirfd);
     close(dirfd);
     if (rc != 0) return -1;
     return 0;

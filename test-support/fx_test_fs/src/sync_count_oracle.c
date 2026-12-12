@@ -20,6 +20,7 @@ static int counted_syncfs(int fd)
     return syncfs(fd);
 }
 #define syncfs counted_syncfs
+#define fx_durable_syncfs counted_syncfs
 #endif
 static int observed_linkat(int from, const char *source, int to,
                            const char *destination, int flags)
@@ -29,6 +30,7 @@ static int observed_linkat(int from, const char *source, int to,
     return linkat(from, source, to, destination, flags);
 }
 #define fsync counted_fsync
+#define fx_durable_fsync counted_fsync
 #define linkat observed_linkat
 #define fx_owned_begin_at fx_test_sync_owned_begin_at
 #define fx_owned_begin_path fx_test_sync_owned_begin_path

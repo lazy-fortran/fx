@@ -370,16 +370,25 @@ contains
     end subroutine action_result_publish
 
     subroutine action_result_store_policy(max_bytes, grace_seconds, &
-            interval_seconds, temp_age_seconds, max_age_seconds)
+            interval_seconds, temp_age_seconds, max_age_seconds, durable)
         !! Set the size policy for this process. max_bytes 0 disables the cap.
         !! Records unused for max_age_seconds are evicted even under the cap
         !! (0, the default, disables the age limit; it is at least the grace).
+        !! durable=.false. skips fsync barriers for a cache whose entries can
+        !! be recomputed; a crash may then leave unreadable entries.
         !! Entries used or published within grace_seconds are never evicted,
         !! so the cap is soft while that much data is in active use. Reads
         !! refresh a record's last-use stamp at a quarter of the grace period
         !! (at most every 300 s), which keeps used entries out of eviction.
         integer(int64), intent(in), optional :: max_bytes, grace_seconds, &
             interval_seconds, temp_age_seconds, max_age_seconds
+        logical, intent(in), optional :: durable
+        interface
+            subroutine c_set_durable(on) bind(C, name='fx_store_set_durable')
+                import :: c_int
+                integer(c_int), value :: on
+            end subroutine c_set_durable
+        end interface
 
         if (present(max_bytes)) policy_max_bytes = max(0_int64, max_bytes)
         if (present(grace_seconds)) policy_grace = max(4_int64, grace_seconds)
@@ -388,6 +397,7 @@ contains
         if (present(temp_age_seconds)) &
             policy_temp_age = max(policy_grace, temp_age_seconds)
         if (present(max_age_seconds)) policy_max_age = max(0_int64, max_age_seconds)
+        if (present(durable)) call c_set_durable(merge(1_c_int, 0_c_int, durable))
         call c_set_touch_interval(int(min(300_int64, policy_grace / 4_int64), &
             c_long_long))
     end subroutine action_result_store_policy

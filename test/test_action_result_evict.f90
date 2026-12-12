@@ -99,6 +99,7 @@ program test_action_result_evict
     call test_grace_and_pins()
     call test_stale_and_dangling()
     call test_max_age()
+    call test_non_durable()
 
     ierr = fx_test_remove_tree(trim(root))
     call test_assert_equal_int(suite, 0, ierr, 'test root is removed')
@@ -172,6 +173,23 @@ contains
         call expect_hit(21, .false., 'record unused beyond the age limit goes')
         call expect_hit(22, .true., 'record used within the age limit stays')
     end subroutine test_max_age
+
+    subroutine test_non_durable()
+        !! Without fsync barriers a publication is still read back whole.
+        type(action_result_store_t) :: fresh
+        character(len=64) :: quick_blob, quick_tree
+        integer :: local_err
+
+        call action_result_store_init(fresh, trim(root)//'/quick/v2', local_err)
+        store = fresh
+        call action_result_store_policy(durable=.false.)
+        call publish(31, 'quick', quick_blob, quick_tree)
+        call action_result_store_policy(durable=.true.)
+        call expect_hit(31, .true., 'a non-durable publication is found')
+        inquire (file=immutable_store_blob_path(store%objects, quick_blob), &
+            exist=exists)
+        call test_assert(suite, exists, 'a non-durable publication keeps its blob')
+    end subroutine test_non_durable
 
     subroutine test_stale_and_dangling()
         type(action_result_store_t) :: fresh

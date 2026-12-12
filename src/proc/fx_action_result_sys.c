@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <errno.h>
+#include "fx_durability.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@ static int sync_directory(const char *path)
 {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return -1;
-    int rc = fsync(fd);
+    int rc = fx_durable_fsync(fd);
     close(fd);
     return rc;
 }
@@ -260,12 +261,12 @@ int fx_action_result_write(const char *root, const char *id,
         if (wrote <= 0) { close(fd); unlinkat(dfd, temp, 0); close(dfd); return -1; }
         total += (int)wrote;
     }
-    if (fsync(fd) != 0) { close(fd); unlinkat(dfd, temp, 0); close(dfd); return -1; }
+    if (fx_durable_fsync(fd) != 0) { close(fd); unlinkat(dfd, temp, 0); close(dfd); return -1; }
     close(fd);
     if (renameat(dfd, temp, dfd, name) != 0) {
         unlinkat(dfd, temp, 0); close(dfd); return -1;
     }
-    int rc = fsync(dfd);
+    int rc = fx_durable_fsync(dfd);
     close(dfd);
     return rc;
 }
@@ -304,7 +305,7 @@ int fx_action_result_remove(const char *root, const char *id)
         close(dfd);
         return -1;
     }
-    int rc = fsync(dfd);
+    int rc = fx_durable_fsync(dfd);
     close(dfd);
     return rc;
 }
