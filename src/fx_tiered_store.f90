@@ -11,8 +11,8 @@ module fx_tiered_store
     !! store and its epoch file, so each cache directory stays independent
     !! and deleting a disk store also retires its RAM entries. FX_CACHE_RAM=0 disables it,
     !! FX_CACHE_RAM_DIR places it (default /dev/shm/fx-cache-<uid>) and
-    !! FX_CACHE_RAM_MAX_SIZE caps it (default 1/12 of physical memory, at
-    !! least 256M and at most 8G, never more than half the free tmpfs space).
+    !! FX_CACHE_RAM_MAX_SIZE caps it (default 3/4 of tiered_ram_budget,
+    !! never more than half the free tmpfs space).
     !! tmpfs holds only what is stored, so the cap is a ceiling, not a claim.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
@@ -28,7 +28,7 @@ module fx_tiered_store
     integer, parameter, public :: TIER_NONE = 0, TIER_RAM = 1, TIER_DISK = 2
 
     public :: tiered_read_store, tiered_write_store, tiered_ram_root, &
-        tiered_ram_max_bytes, tiered_key, tiered_flush
+        tiered_ram_max_bytes, tiered_ram_budget, tiered_key, tiered_flush
 
     !! Reused results waiting for the disk: flushed in one batch once this
     !! many bytes of queue accumulate or the oldest entry is this old.
@@ -90,7 +90,7 @@ contains
     integer(int64) function tiered_ram_max_bytes(ram_root) result(cap)
         character(len=*), intent(in) :: ram_root
         character(len=64) :: text
-        integer(int64) :: physical, free, scale
+        integer(int64) :: free, scale
         integer :: n, ios, slash
 
         call get_environment_variable('FX_CACHE_RAM_MAX_SIZE', text)
@@ -114,9 +114,7 @@ contains
                 return
             end if
         end if
-        physical = c_physical()
-        cap = min(8_int64 * 1024_int64**3, &
-            max(256_int64 * 1024_int64**2, physical / 12_int64))
+        cap = tiered_ram_budget() / 4_int64 * 3_int64
         slash = index(ram_root, '/', back=.true.)
         if (slash > 1) then
             free = c_free(ram_root(1:slash - 1)//c_null_char)
@@ -124,6 +122,17 @@ contains
             if (free > 0) cap = min(cap, free / 2_int64)
         end if
     end function tiered_ram_max_bytes
+
+    integer(int64) function tiered_ram_budget() result(budget)
+        !! The user's RAM budget for all build caches: 1/12 of physical
+        !! memory, at least 256M and at most 8G. The fx RAM tier takes 3/4,
+        !! fo Gremlin's working trees the remaining 1/4.
+        integer(int64) :: physical
+
+        physical = c_physical()
+        budget = min(8_int64 * 1024_int64**3, &
+            max(256_int64 * 1024_int64**2, physical / 12_int64))
+    end function tiered_ram_budget
 
     function tiered_key(disk_root, store, key) result(tier_key)
         !! The key to publish under in store: namespaced in the RAM tier.
