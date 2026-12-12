@@ -35,6 +35,9 @@ module fx_tiered_store
     !! many bytes of queue accumulate or the oldest entry is this old.
     integer(c_long_long), parameter :: FLUSH_BYTES = 16384_c_long_long
     integer(c_long_long), parameter :: FLUSH_AGE = 300_c_long_long
+    !! Queues of processes that ended without flushing are dropped after this.
+    integer(c_long_long), parameter :: STALE_QUEUE_AGE = 86400_c_long_long
+    character(len=:), allocatable, save :: queue_token
 
     interface
         integer(c_long_long) function c_physical() bind(C, name='fx_tier_physical_bytes')
@@ -61,6 +64,12 @@ module fx_tiered_store
             import :: c_char, c_int
             character(kind=c_char), intent(in) :: path(*)
         end function c_unlink
+        integer(c_int) function c_sweep_queues(ram_root, max_age, own) &
+                bind(C, name='fx_tier_sweep_queues')
+            import :: c_int, c_char, c_long_long
+            character(kind=c_char), intent(in) :: ram_root(*), own(*)
+            integer(c_long_long), value :: max_age
+        end function c_sweep_queues
         integer(c_int) function c_getpid() bind(C, name='getpid')
             import :: c_int
         end function c_getpid
@@ -291,11 +300,28 @@ contains
         if (ios == 0) close (unit)
     end subroutine mark_hot
 
+    function own_queue(ram_root) result(path)
+        !! This process's persist queue. Each process flushes only the results
+        !! it queued, so no process writes into a store it did not use, and a
+        !! process of another fx version never shares a queue with this one.
+        character(len=*), intent(in) :: ram_root
+        character(len=:), allocatable :: path
+        integer(int64) :: clock
+
+        if (.not. allocated(queue_token)) then
+            call system_clock(clock)
+            allocate (character(len=48) :: queue_token)
+            write (queue_token, '(i0,a,i0)') c_getpid(), '-', clock
+            queue_token = trim(queue_token)
+        end if
+        path = ram_root//'/.fx-persist-queue.'//queue_token
+    end function own_queue
+
     subroutine queue_persist(ram_root, disk_root, key)
         character(len=*), intent(in) :: ram_root, disk_root, key
         integer :: unit, ios
 
-        open (newunit=unit, file=ram_root//'/.fx-persist-queue', position='append', &
+        open (newunit=unit, file=own_queue(ram_root), position='append', &
             action='write', iostat=ios)
         if (ios /= 0) return
         write (unit, '(a)', iostat=ios) trim(disk_root)//achar(9)//trim(key)
@@ -306,8 +332,7 @@ contains
         character(len=*), intent(in) :: ram_root
         integer(c_long_long) :: size, age
 
-        if (c_file_state(ram_root//'/.fx-persist-queue'//c_null_char, size, age) /= 0) &
-            return
+        if (c_file_state(own_queue(ram_root)//c_null_char, size, age) /= 0) return
         if (size >= FLUSH_BYTES .or. age >= FLUSH_AGE) call tiered_flush()
     end subroutine maybe_flush
 
@@ -327,8 +352,10 @@ contains
         call action_result_run_maintenance()
         call tiered_ram_root('', ram_root)
         if (len(ram_root) == 0) return
-        write (batch, '(a,i0)') ram_root//'/.fx-persist-batch-', c_getpid()
-        if (c_rename(ram_root//'/.fx-persist-queue'//c_null_char, &
+        status = c_sweep_queues(ram_root//c_null_char, STALE_QUEUE_AGE, &
+            own_queue(ram_root)//c_null_char)
+        batch = own_queue(ram_root)//'.batch'
+        if (c_rename(own_queue(ram_root)//c_null_char, &
             trim(batch)//c_null_char) /= 0) return
         call action_result_store_init(ram, ram_root, status)
         if (status /= 0) return
