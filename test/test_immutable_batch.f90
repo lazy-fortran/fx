@@ -234,8 +234,15 @@ contains
         character(len=64) :: ids(3), tree_id
         character(len=512) :: path
         integer :: i, status
+        type(c_ptr) :: probe
+        logical :: deferred
 
         call immutable_store_init(store, trim(root)//'/public-store', ierr)
+        ! Deferred batches (Linux, syncfs) publish at commit; eager ones
+        ! publish each object at once.
+        probe = obs_begin(trim(store%root_dir)//c_null_char)
+        deferred = obs_deferred(probe) /= 0_c_int
+        call obs_end(probe)
         call immutable_batch_begin(store, batch, ierr)
         call test_assert(suite, ierr == IMMUTABLE_OK, 'batch begins')
         do i = 1, 3
@@ -252,8 +259,8 @@ contains
         call test_assert(suite, status == IMMUTABLE_INVALID, &
             'bytes that differ from the expected id are rejected')
         call immutable_store_verify_blob(store, ids(1), status)
-        call test_assert(suite, status /= IMMUTABLE_OK, &
-            'staged blob is not visible before commit')
+        call test_assert(suite, (status /= IMMUTABLE_OK) .eqv. deferred, &
+            'a staged blob is visible before commit only in an eager batch')
         call test_assert(suite, .not. immutable_batch_covers(batch, ids(1)), &
             'uncommitted batch vouches for nothing')
         call immutable_batch_commit(store, batch, status)
@@ -283,8 +290,8 @@ contains
         call immutable_batch_end(batch)
         call immutable_store_verify_blob(store, sha256_string('abandoned payload'), &
             status)
-        call test_assert(suite, status /= IMMUTABLE_OK, &
-            'abandoned batch publishes nothing')
+        call test_assert(suite, (status /= IMMUTABLE_OK) .eqv. deferred, &
+            'an abandoned batch publishes only what an eager batch published')
     end subroutine check_public_batch
 
 end program test_immutable_batch

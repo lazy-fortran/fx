@@ -147,8 +147,13 @@ int fx_test_process_identity(int child_pid, int64_t *start, int *parent,
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, child_pid};
     if (sysctl(mib, 4, &process, &length, NULL, 0) != 0 || length == 0)
         return errno ? errno : ESRCH;
-    int copied = proc_pidpath(child_pid, path, (uint32_t)capacity);
+    /* proc_pidpath refuses buffers below PROC_PIDPATHINFO_SIZE. */
+    char full[PROC_PIDPATHINFO_MAXSIZE];
+    int copied = proc_pidpath(child_pid, full, (uint32_t)sizeof(full));
     if (copied <= 0) return errno ? errno : ESRCH;
+    if (copied >= capacity) return ENAMETOOLONG;
+    memcpy(path, full, (size_t)copied);
+    path[copied] = '\0';
     *parent = process.kp_eproc.e_ppid;
     *start = (int64_t)process.kp_proc.p_starttime.tv_sec * 1000000 +
              process.kp_proc.p_starttime.tv_usec;

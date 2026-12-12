@@ -1225,7 +1225,7 @@ int fx_c_inotify_poll(int fd, char *path_buf, int path_len,
 #elif defined(__APPLE__)
 /* macOS/BSD file-watch backend via kqueue (EVFILT_VNODE).
    Mirrors the inotify contract: one watch per directory, child events by
-   name, event types 1=modify 2=create 3=delete. Directory entry changes
+   name, or one per regular file, event types 1=modify 2=create 3=delete. Directory entry changes
    (create/delete/rename) are detected by re-scanning and diffing a snapshot;
    in-place file content writes are caught by a per-file O_EVTONLY fd, since a
    content write does not change the parent directory's entry list. */
@@ -1244,6 +1244,7 @@ typedef struct kq_watch {
     char *path;
     int dir_fd;             /* O_EVTONLY (O_SYMLINK for symlink dirs) */
     int is_symlink;
+    int is_file;            /* a watched regular file: no children */
     kq_child_t *children;
     size_t n_children;
     size_t cap_children;
@@ -1506,13 +1507,14 @@ int fx_c_inotify_add_watch(int fd, const char *path, int mask)
     fx_trim_path(path, clean, sizeof(clean));
 
     if (fx_path_kind(clean, &is_dir, &is_symlink_dir) != 0) return -1;
-    if (!is_dir) return -1;
+    if (!is_dir && (stat(clean, &current) != 0 || !S_ISREG(current.st_mode)))
+        return -1;
     for (w = s->watches; w != NULL; w = w->next) {
         if (strcmp(w->path, clean) != 0) continue;
         if ((is_symlink_dir ? lstat(clean, &current) : stat(clean, &current)) == 0 &&
             fstat(w->dir_fd, &previous) == 0 && current.st_dev == previous.st_dev &&
             current.st_ino == previous.st_ino) {
-            if (!is_symlink_dir && fx_kq_sync_children(s, w, 0) < 0) return -1;
+            if (is_dir && !is_symlink_dir && fx_kq_sync_children(s, w, 0) < 0) return -1;
             return w->wd;
         }
         obsolete_wd = w->wd;
@@ -1529,6 +1531,7 @@ int fx_c_inotify_add_watch(int fd, const char *path, int mask)
     w->wd = s->next_wd++;
     w->dir_fd = -1;
     w->is_symlink = is_symlink_dir;
+    w->is_file = !is_dir;
     w->children = NULL;
     w->n_children = 0;
     w->cap_children = 0;
@@ -1536,7 +1539,7 @@ int fx_c_inotify_add_watch(int fd, const char *path, int mask)
     /* Closing either registration retires its kernel subscription. */
     w->dir_fd = open(clean, is_symlink_dir ? O_EVTONLY | O_SYMLINK : O_EVTONLY);
     if (w->dir_fd < 0 || fx_kq_register(s->kq, w->dir_fd, w) < 0 ||
-        (!is_symlink_dir && fx_kq_sync_children(s, w, 0) < 0)) {
+        (is_dir && !is_symlink_dir && fx_kq_sync_children(s, w, 0) < 0)) {
         int saved_errno = errno;
         fx_kq_watch_free(w);
         errno = saved_errno;
@@ -1630,7 +1633,12 @@ int fx_c_inotify_poll(int fd, char *path_buf, int path_len,
         if (evs[i].flags & EV_ERROR) { errno = (int)evs[i].data; return -1; }
         if (w == NULL) continue;
 
-        if ((int) evs[i].ident == w->dir_fd) {
+        if ((int) evs[i].ident == w->dir_fd && w->is_file) {
+            if (evs[i].fflags & (NOTE_WRITE | NOTE_EXTEND))
+                fx_kq_enqueue(s, w->path, 1);
+            if (evs[i].fflags & (NOTE_DELETE | NOTE_RENAME))
+                fx_kq_enqueue(s, w->path, 3);
+        } else if ((int) evs[i].ident == w->dir_fd) {
             if (fx_kq_sync_children(s, w, 1) < 0) return -1;
         } else if (evs[i].fflags & (NOTE_WRITE | NOTE_EXTEND)) {
             size_t k;
