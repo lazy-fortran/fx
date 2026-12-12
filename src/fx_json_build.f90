@@ -20,7 +20,7 @@ module fx_json_build
     public :: json_key, json_value_string, json_value_int
     public :: json_value_real, json_value_bool, json_value_null
     public :: json_key_string, json_key_int, json_key_bool
-    public :: json_to_string, json_reset, json_escape_string
+    public :: json_to_string, json_reset, json_escape_string, json_escape_into
 
 contains
 
@@ -72,11 +72,13 @@ contains
     subroutine json_key(jb, name)
         type(json_builder_t), intent(inout) :: jb
         character(len=*), intent(in) :: name
+        character(len=:), allocatable :: escaped
         if (jb%depth > 0 .and. jb%needs_comma_stack(jb%depth)) then
             call builder_append(jb%buf, ',')
         end if
         call builder_append(jb%buf, '"')
-        call builder_append(jb%buf, json_escape_string(name))
+        call json_escape_into(name, escaped)
+        call builder_append(jb%buf, escaped)
         call builder_append(jb%buf, '":')
         if (jb%depth > 0) jb%needs_comma_stack(jb%depth) = .false.
     end subroutine json_key
@@ -84,12 +86,14 @@ contains
     subroutine json_value_string(jb, val)
         type(json_builder_t), intent(inout) :: jb
         character(len=*), intent(in) :: val
+        character(len=:), allocatable :: escaped
         if (jb%depth > 0 .and. jb%needs_comma_stack(jb%depth) .and. &
             .not. jb%in_object_stack(jb%depth)) then
             call builder_append(jb%buf, ',')
         end if
         call builder_append(jb%buf, '"')
-        call builder_append(jb%buf, json_escape_string(val))
+        call json_escape_into(val, escaped)
+        call builder_append(jb%buf, escaped)
         call builder_append(jb%buf, '"')
         if (jb%depth > 0) jb%needs_comma_stack(jb%depth) = .true.
     end subroutine json_value_string
@@ -195,6 +199,16 @@ contains
     pure recursive function json_escape_string(s) result(res)
         character(len=*), intent(in) :: s
         character(len=:), allocatable :: res
+
+        call json_escape_into(s, res)
+    end function json_escape_string
+
+    pure recursive subroutine json_escape_into(s, res)
+        !! json_escape_string for code that runs in several threads at once:
+        !! gfortran keeps the length of a deferred-length function result in a
+        !! static of the caller, which concurrent calls share.
+        character(len=*), intent(in) :: s
+        character(len=:), allocatable, intent(out) :: res
         integer(int64) :: i, n, pos
         integer :: code
 
@@ -239,6 +253,6 @@ contains
             end select
             pos = pos + 2
         end do
-    end function json_escape_string
+    end subroutine json_escape_into
 
 end module fx_json_build

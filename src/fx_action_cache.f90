@@ -19,7 +19,7 @@ module fx_action_cache
         action_result_materialize_blob, action_result_file_mode, &
         action_result_compile_action_key, &
         ACTION_RESULT_OK
-    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key
+    use fx_tiered_store, only: tiered_read_store, tiered_write_store, tiered_key_into
     implicit none
     private
 
@@ -87,6 +87,7 @@ contains
     end subroutine action_cache_init
 
     function cache_lookup(c, key) result(hit)
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: key
         logical :: hit
@@ -100,7 +101,8 @@ contains
         if (len_trim(key) == 0) return
         call read_result_store(c, key, .false., store, init_status)
         if (init_status /= 0) return
-        call action_result_lookup(store, tiered_key(trim(c%root_dir)//'/store/v2', store, key), entries, &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, key, tier_key)
+        call action_result_lookup(store, tier_key, entries, &
             result_id, ierr)
         hit = ierr == ACTION_RESULT_OK
     end function cache_lookup
@@ -302,6 +304,7 @@ contains
 
     subroutine cache_restore_action(c, action_id, obj_path, mod_dir, &
             restored, output_id, required_mod_names, required_smod_names)
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, obj_path, mod_dir
         logical, intent(out) :: restored
@@ -355,7 +358,8 @@ contains
             end if
         end if
 
-        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
+        call lookup_result_read(store, tier_key, &
             read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
@@ -403,6 +407,7 @@ contains
 
     subroutine cache_store_action(c, action_id, obj_path, mod_dir, module_names, &
             output_id, ierr, smod_names)
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, obj_path, mod_dir, module_names(:)
         character(len=HASH_LEN), intent(out) :: output_id
@@ -447,13 +452,15 @@ contains
         end do
         call write_result_store(c, result_store, store_ierr)
         if (store_ierr /= 0) return
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', result_store, action_id, tier_key)
         call action_result_publish_files(result_store, &
-            tiered_key(trim(c%root_dir)//'/store/v2', result_store, action_id), &
+            tier_key, &
             sources(:n_entries), entries(:n_entries), output_id, store_ierr)
         if (store_ierr == ACTION_RESULT_OK) ierr = 0
     end subroutine cache_store_action
 
     subroutine cache_action_mod_key(c, action_id, mod_key, found)
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id
         character(len=HASH_LEN), intent(out) :: mod_key
@@ -474,7 +481,8 @@ contains
 
         call read_result_store(c, action_id, .false., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
+        call lookup_result_read(store, tier_key, &
             read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
@@ -504,6 +512,7 @@ contains
 
     subroutine cache_store_binary(c, action_id, bin_path, ierr)
         !! Publish the complete executable bytes as an immutable action result.
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, bin_path
         integer, intent(out) :: ierr
@@ -527,7 +536,8 @@ contains
         entry(1) = result_entry('program', 'executable', mode)
         allocate (character(len=len(bin_path)) :: sources(1))
         sources(1) = bin_path
-        call action_result_publish_files(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
+        call action_result_publish_files(store, tier_key, &
             sources, entry, &
             result_id, ierr)
     end subroutine cache_store_binary
@@ -536,6 +546,7 @@ contains
         !! True iff bin_path exists and its (mtime, size) equal what the link
         !! record stored: the warm-build fast path leaving unchanged outputs
         !! untouched so a build that relinks nothing rewrites nothing.
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, bin_path
         logical, intent(out) :: matches
@@ -550,7 +561,8 @@ contains
         if (len_trim(action_id) == 0) return
         call read_result_store(c, action_id, .false., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
+        call lookup_result_read(store, tier_key, &
             read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
@@ -573,6 +585,7 @@ contains
     subroutine cache_restore_binary(c, action_id, dest_path, restored)
         !! Restore a cached binary for action_id to dest_path (raw bytes; the
         !! caller sets the execute bit). restored is .false. on any miss.
+        character(len=:), allocatable :: tier_key
         type(cache_t), intent(in) :: c
         character(len=*), intent(in) :: action_id, dest_path
         logical, intent(out) :: restored
@@ -587,7 +600,8 @@ contains
         if (len_trim(action_id) == 0) return
         call read_result_store(c, action_id, .true., store, init_status)
         if (init_status /= 0) return
-        call lookup_result_read(store, tiered_key(trim(c%root_dir)//'/store/v2', store, action_id), &
+        call tiered_key_into(trim(c%root_dir)//'/store/v2', store, action_id, tier_key)
+        call lookup_result_read(store, tier_key, &
             read, entries, &
             result_id, ierr)
         if (ierr /= ACTION_RESULT_OK) return
