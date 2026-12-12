@@ -82,12 +82,44 @@ program test_tiered_store
 
     call test_scan_resistance()
     call test_flush_keeps_deleted_store_deleted()
+    call test_flush_leaves_foreign_queues()
 
     ierr = fx_test_remove_tree(trim(root))
     call test_suite_summary(suite)
     call test_suite_exit(suite)
 
 contains
+
+    subroutine test_flush_leaves_foreign_queues()
+        !! A flush writes only what this process queued. Results queued by
+        !! another process, or in the shared queue of an older fx, stay in RAM:
+        !! writing them would touch stores this process never opened.
+        type(action_result_store_t) :: foreign_ram, foreign_disk
+        type(immutable_tree_entry_t), allocatable :: hits(:)
+        character(len=512) :: foreign_root
+        integer :: queue_unit
+
+        foreign_root = trim(root)//'/foreign/store'
+        call tiered_write_store(trim(foreign_root), foreign_ram, ierr)
+        call action_result_publish_files(foreign_ram, &
+            tiered_key(trim(foreign_root), foreign_ram, 'shared'), source, entry, &
+            result_id, ierr)
+        call test_assert_equal_int(suite, ACTION_RESULT_OK, ierr, &
+            'the foreign result is in RAM')
+        open (newunit=queue_unit, file=trim(ram_root)//'/.fx-persist-queue.1-1', &
+            status='replace', action='write')
+        write (queue_unit, '(a)') trim(foreign_root)//achar(9)//'shared'
+        close (queue_unit)
+        open (newunit=queue_unit, file=trim(ram_root)//'/.fx-persist-queue', &
+            status='replace', action='write')
+        write (queue_unit, '(a)') trim(foreign_root)//achar(9)//'shared'
+        close (queue_unit)
+        call tiered_flush()
+        call action_result_store_init(foreign_disk, trim(foreign_root), ierr)
+        call action_result_lookup(foreign_disk, 'shared', hits, result_id, ierr)
+        call test_assert(suite, ierr /= ACTION_RESULT_OK, &
+            'a flush leaves the queues of other processes alone')
+    end subroutine test_flush_leaves_foreign_queues
 
     subroutine test_flush_keeps_deleted_store_deleted()
         !! A result queued for a disk store that is deleted before the flush
