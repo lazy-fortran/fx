@@ -22,13 +22,14 @@ module fx_tiered_store
     use fx_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_lookup, &
         action_result_publish_files, action_result_action_key, &
-        action_result_run_maintenance, ACTION_RESULT_OK
+        action_result_run_maintenance, ACTION_RESULT_OK, ACTION_RESULT_CONFLICT, &
+        ACTION_RESULT_INVALID
     implicit none
     private
 
     integer, parameter, public :: TIER_NONE = 0, TIER_RAM = 1, TIER_DISK = 2
 
-    public :: tiered_read_store, tiered_write_store, tiered_ram_root, &
+    public :: tiered_read_store, tiered_write_store, tiered_publish_files, tiered_ram_root, &
         tiered_ram_max_bytes, tiered_ram_budget, tiered_key, tiered_key_into, tiered_flush
 
     !! Reused results waiting for the disk: flushed in one batch once this
@@ -249,6 +250,33 @@ contains
             call action_result_store_init(store, disk_root, ierr)
         end if
     end subroutine tiered_write_store
+
+    subroutine tiered_publish_files(disk_root, store, key, sources, entries, &
+            result_id, ierr)
+        !! Publish under the tier key of store, from tiered_write_store. When
+        !! the RAM tier cannot take the result (a full tmpfs, such as the
+        !! 64 MiB /dev/shm of a container) the disk store takes it: a cache
+        !! tier may cost speed, never the build.
+        character(len=*), intent(in) :: disk_root, key, sources(:)
+        type(action_result_store_t), intent(in) :: store
+        type(immutable_tree_entry_t), intent(inout) :: entries(:)
+        character(len=64), intent(out) :: result_id
+        integer, intent(out) :: ierr
+        type(immutable_tree_entry_t) :: original(size(entries))
+        type(action_result_store_t) :: disk
+        character(len=:), allocatable :: tier_key
+
+        original = entries
+        call tiered_key_into(disk_root, store, key, tier_key)
+        call action_result_publish_files(store, tier_key, sources, entries, &
+            result_id, ierr)
+        if (.not. store%ram_tier .or. ierr == ACTION_RESULT_OK .or. &
+            ierr == ACTION_RESULT_CONFLICT .or. ierr == ACTION_RESULT_INVALID) return
+        entries = original
+        call action_result_store_init(disk, disk_root, ierr)
+        if (ierr /= 0) return
+        call action_result_publish_files(disk, key, sources, entries, result_id, ierr)
+    end subroutine tiered_publish_files
 
     subroutine tiered_read_store(disk_root, key, use, store, tier, ierr, &
             disk_max_bytes)

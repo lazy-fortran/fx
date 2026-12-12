@@ -38,6 +38,7 @@ program test_action_cache
     call test_smod_requirement(suite)
     call test_smod_metadata_rejection(suite)
     call test_binary_fingerprint(suite)
+    call test_refused_ram_tier(suite)
     call test_v2_only(suite)
     call test_file_hash_hook(suite)
     call test_include_search_dirs(suite)
@@ -563,6 +564,40 @@ contains
 
         call cleanup_tree(root)
     end subroutine test_binary_fingerprint
+
+    subroutine test_refused_ram_tier(suite)
+        !! A RAM tier that opens but refuses the write (a full tmpfs such as a
+        !! container's 64 MiB /dev/shm; here every blob prefix directory is a
+        !! regular file) must leave the result to the disk store, not fail.
+        type(test_suite_t), intent(inout) :: suite
+        type(cache_t) :: c
+        character(len=:), allocatable :: root, ram, bin_path, restored_path
+        character(len=*), parameter :: hex = '0123456789abcdef'
+        character(len=2) :: prefix
+        integer :: ierr, i
+        logical :: restored
+
+        root = temp_root('refused-ram')
+        call cleanup_tree(root)
+        ram = root//'/ram'
+        call make_dir(ram//'/blobs/sha256')
+        do i = 0, 255
+            prefix = hex(i/16 + 1:i/16 + 1)//hex(mod(i, 16) + 1:mod(i, 16) + 1)
+            call write_file(ram//'/blobs/sha256/'//prefix, 'not a directory')
+        end do
+        call private_ram_tier(ram)
+        bin_path = root//'/prog'
+        restored_path = root//'/restored-prog'
+        call write_file(bin_path, 'BINARY-REFUSED-BY-RAM')
+        call cache_init(c, root//'/cache')
+        call cache_store_binary(c, 'link-refused', bin_path, ierr)
+        call test_assert(suite, ierr == 0, 'a refused RAM tier still stores the binary')
+        call cache_restore_binary(c, 'link-refused', restored_path, restored)
+        call test_assert(suite, restored .and. files_equal(bin_path, restored_path), &
+            'the binary stored past a refused RAM tier restores')
+        call private_ram_tier(temp_root('ram-tier'))
+        call cleanup_tree(root)
+    end subroutine test_refused_ram_tier
 
     subroutine test_v2_only(suite)
         type(test_suite_t), intent(inout) :: suite
