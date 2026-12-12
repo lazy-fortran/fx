@@ -144,9 +144,11 @@ int fx_action_maintenance_save(const char *root, int shard,
     return rc;
 }
 
-/* A cursor is a shard plus telldir position. Directory changes may cause a
- * skipped name in one pass; every completed round begins again at shard zero.
- * The caller checkpoints only after processing the returned key. */
+/* A cursor is a shard plus the count of its entries already read, skipped
+ * again on resume: telldir cookies do not survive closedir on macOS. Directory
+ * changes may cause a skipped name in one pass; every completed round begins
+ * again at shard zero. The caller checkpoints only after processing the
+ * returned key. */
 int fx_action_maintenance_next(const char *root, int *shard,
                                long long *offset, int *budget, char key[65])
 {
@@ -158,8 +160,7 @@ int fx_action_maintenance_next(const char *root, int *shard,
         DIR *dir = opendir(path);
         if (!dir && errno != ENOENT) return -1;
         if (dir) {
-            if (*offset > LONG_MAX) { closedir(dir); return -1; }
-            if (*offset != 0) seekdir(dir, (long)*offset);
+            long long skipped = 0;
             for (;;) {
                 errno = 0;
                 struct dirent *entry = readdir(dir);
@@ -167,10 +168,10 @@ int fx_action_maintenance_next(const char *root, int *shard,
                     if (errno) { closedir(dir); return -1; }
                     break;
                 }
+                if (skipped < *offset) { ++skipped; continue; }
                 --*budget;
-                long next = telldir(dir);
-                if (next < 0) { closedir(dir); return -1; }
-                *offset = next;
+                ++*offset;
+                ++skipped;
                 if (valid_key(entry->d_name) &&
                     strncmp(entry->d_name, path + n - 2, 2) == 0) {
                     memcpy(key, entry->d_name, 65);

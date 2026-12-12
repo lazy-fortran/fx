@@ -9,6 +9,8 @@ program test_watch
         watcher_t, watcher_init, watcher_add, &
         watcher_remove, watcher_poll, &
         watcher_mark_self_written, watcher_close
+    use fx_proc, only: proc_watch_init, proc_watch_add, proc_watch_poll, &
+        proc_watch_close
     implicit none
 
     type(test_suite_t) :: suite
@@ -21,6 +23,7 @@ program test_watch
     call test_watch_delete_and_close(suite)
     call test_watch_moved_to_is_create(suite)
     call test_watch_symlink_directory_limit(suite)
+    call test_watch_single_file(suite)
     call test_suite_summary(suite)
     call test_suite_exit(suite)
 
@@ -42,6 +45,34 @@ contains
         call test_assert_equal_int(suite, 0, w%n_self_written, &
             'watcher_close clears self writes')
     end subroutine test_watch_init_close
+
+    subroutine test_watch_single_file(suite)
+        !! A regular file is watched by itself: an in-place write reports a
+        !! modification of that file (inotify and kqueue alike).
+        type(test_suite_t), intent(inout) :: suite
+        character(len=:), allocatable :: root, file_path
+        character(len=4096) :: changed_path
+        integer :: fd, wd, event_type, ierr, unit
+        logical :: got_event
+
+        root = temp_root('single-file')
+        file_path = join_path(root, 'blob')
+        call make_dir(root)
+        call write_file(file_path, 'first')
+        call proc_watch_init(fd, ierr)
+        call test_assert_equal_int(suite, 0, ierr, 'single file watcher init')
+        call proc_watch_add(fd, file_path, 4095, wd, ierr)
+        call test_assert_equal_int(suite, 0, ierr, 'a regular file can be watched')
+        open (newunit=unit, file=file_path, position='append', action='write')
+        write (unit, '(a)') 'second'
+        close (unit)
+        call proc_watch_poll(fd, changed_path, event_type, 1000, got_event, ierr)
+        call test_assert(suite, got_event, 'an in-place write of a watched file reports')
+        call test_assert_equal_int(suite, WATCH_MODIFY, event_type, &
+            'the watched file reports a modification')
+        call proc_watch_close(fd, ierr)
+        call cleanup_tree(root)
+    end subroutine test_watch_single_file
 
     subroutine test_watch_recursive_existing_dir(suite)
         type(test_suite_t), intent(inout) :: suite

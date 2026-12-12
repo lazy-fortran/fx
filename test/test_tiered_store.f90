@@ -198,9 +198,10 @@ contains
         type(action_result_store_t), intent(in) :: target
         integer(c_long_long), intent(in) :: seconds
         integer :: status
-        status = run_sh('now=$(date +%s); find '''//target%root_dir// &
-            ''' -type f ! -name ''*.hot'' -exec touch -d @$((now-'// &
-            trim(itoa(int(seconds)))//')) {} +')
+        ! touch -t with GNU date -d @N or BSD date -r N: both coreutils and macOS.
+        status = run_sh('t=$(( $(date +%s) - '//trim(itoa(int(seconds)))//' )); '// &
+            'stamp=$(date -d @$t +%Y%m%d%H%M.%S 2>/dev/null || date -r $t +%Y%m%d%H%M.%S); '// &
+            'find '''//target%root_dir//''' -type f ! -name ''*.hot'' -exec touch -t $stamp {} +')
     end subroutine age_all
 
     integer function run_sh(command) result(status)
