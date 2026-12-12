@@ -7,6 +7,8 @@ static atomic_int durable = 1;
 
 void fx_store_set_durable(int on) { atomic_store(&durable, on != 0); }
 
+int fx_store_durable(void) { return atomic_load(&durable); }
+
 int fx_durable_fsync(int fd) {
     return atomic_load(&durable) ? fsync(fd) : 0;
 }

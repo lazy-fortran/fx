@@ -173,6 +173,15 @@ contains
         integer, intent(out) :: ierr
         type(immutable_lease_t), intent(in), optional :: protected_by
         integer :: status
+        interface
+            integer(c_int) function c_store_durable() bind(C, name='fx_store_durable')
+                import :: c_int
+            end function c_store_durable
+            integer(c_int) function c_unlink(path) bind(C, name='unlink')
+                import :: c_char, c_int
+                character(kind=c_char), intent(in) :: path(*)
+            end function c_unlink
+        end interface
 
         object_id = ''
         ierr = IMMUTABLE_INVALID
@@ -193,6 +202,12 @@ contains
             call immutable_store_freshen(store, 1, object_id, status)
             ierr = status
             if (status /= IMMUTABLE_MISSING) return
+        end if
+        ! Without fsync barriers a crash can leave a damaged object; a
+        ! non-durable store replaces it instead of failing every publication.
+        if (status == IMMUTABLE_CORRUPT .and. c_store_durable() == 0_c_int) then
+            if (c_unlink(immutable_store_blob_path(store, object_id)//c_null_char) &
+                == 0_c_int) status = IMMUTABLE_MISSING
         end if
         if (status /= IMMUTABLE_MISSING) then
             ierr = status
