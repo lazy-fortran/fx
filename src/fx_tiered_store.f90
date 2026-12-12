@@ -29,7 +29,7 @@ module fx_tiered_store
     integer, parameter, public :: TIER_NONE = 0, TIER_RAM = 1, TIER_DISK = 2
 
     public :: tiered_read_store, tiered_write_store, tiered_ram_root, &
-        tiered_ram_max_bytes, tiered_ram_budget, tiered_key, tiered_flush
+        tiered_ram_max_bytes, tiered_ram_budget, tiered_key, tiered_key_into, tiered_flush
 
     !! Reused results waiting for the disk: flushed in one batch once this
     !! many bytes of queue accumulate or the oldest entry is this old.
@@ -151,13 +151,25 @@ contains
 
     function tiered_key(disk_root, store, key) result(tier_key)
         !! The key to publish under in store: namespaced in the RAM tier.
+        !! Concurrent callers use tiered_key_into (see its note).
         character(len=*), intent(in) :: disk_root, key
         type(action_result_store_t), intent(in) :: store
         character(len=:), allocatable :: tier_key
 
+        call tiered_key_into(disk_root, store, key, tier_key)
+    end function tiered_key
+
+    subroutine tiered_key_into(disk_root, store, key, tier_key)
+        !! tiered_key for code that runs in several threads at once: gfortran
+        !! keeps the length of a deferred-length function result in a static
+        !! of the caller, which concurrent calls share.
+        character(len=*), intent(in) :: disk_root, key
+        type(action_result_store_t), intent(in) :: store
+        character(len=:), allocatable, intent(out) :: tier_key
+
         tier_key = key
         if (store%ram_tier) tier_key = ram_key(disk_root, key)
-    end function tiered_key
+    end subroutine tiered_key_into
 
     function ram_key(disk_root, key) result(namespaced)
         character(len=*), intent(in) :: disk_root, key
@@ -315,12 +327,12 @@ contains
         if (ios == 0) close (unit)
     end subroutine mark_hot
 
-    function own_queue(ram_root) result(path)
+    subroutine own_queue(ram_root, path)
         !! This process's persist queue. Each process flushes only the results
         !! it queued, so no process writes into a store it did not use, and a
         !! process of another fx version never shares a queue with this one.
         character(len=*), intent(in) :: ram_root
-        character(len=:), allocatable :: path
+        character(len=:), allocatable, intent(out) :: path
         integer(int64) :: clock
         character(len=48) :: token
 
@@ -333,14 +345,14 @@ contains
         end if
         path = ram_root//'/.fx-persist-queue.'//queue_token
         !$omp end critical (fx_persist_queue)
-    end function own_queue
+    end subroutine own_queue
 
     subroutine queue_persist(ram_root, disk_root, key)
         character(len=*), intent(in) :: ram_root, disk_root, key
         character(len=:), allocatable :: queue
         integer :: unit, ios
 
-        queue = own_queue(ram_root)
+        call own_queue(ram_root, queue)
         ! One appender at a time, so concurrent entries never overwrite.
         !$omp critical (fx_persist_append)
         open (newunit=unit, file=queue, position='append', action='write', iostat=ios)
@@ -354,8 +366,10 @@ contains
     subroutine maybe_flush(ram_root)
         character(len=*), intent(in) :: ram_root
         integer(c_long_long) :: size, age
+        character(len=:), allocatable :: queue
 
-        if (c_file_state(own_queue(ram_root)//c_null_char, size, age) /= 0) return
+        call own_queue(ram_root, queue)
+        if (c_file_state(queue//c_null_char, size, age) /= 0) return
         if (size >= FLUSH_BYTES .or. age >= FLUSH_AGE) call tiered_flush()
     end subroutine maybe_flush
 
@@ -371,7 +385,7 @@ contains
         !! Run due store maintenance, then write every queued reused result to
         !! its disk store in one batch. The queue is taken by rename, so
         !! concurrent flushers split it. Call at the end of a process.
-        character(len=:), allocatable :: ram_root
+        character(len=:), allocatable :: ram_root, queue
         character(len=4096) :: batch, line
         type(action_result_store_t) :: ram, disk
         type(immutable_tree_entry_t), allocatable :: entries(:), probe(:)
@@ -383,13 +397,14 @@ contains
         call action_result_run_maintenance()
         call tiered_ram_root('', ram_root)
         if (len(ram_root) == 0) return
+        call own_queue(ram_root, queue)
         status = c_sweep_queues(ram_root//c_null_char, STALE_QUEUE_AGE, &
-            own_queue(ram_root)//c_null_char)
-        batch = own_queue(ram_root)//'.batch'
+            queue//c_null_char)
+        batch = queue//'.batch'
         ! Appenders write either before this rename (into the batch read
         ! below) or after it (into a new queue), never into a file in flux.
         !$omp critical (fx_persist_append)
-        status = c_rename(own_queue(ram_root)//c_null_char, trim(batch)//c_null_char)
+        status = c_rename(queue//c_null_char, trim(batch)//c_null_char)
         !$omp end critical (fx_persist_append)
         if (status /= 0) return
         call action_result_store_init(ram, ram_root, status)
