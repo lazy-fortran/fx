@@ -1,6 +1,5 @@
 module fx_cache_key
-    use fx_hash, only: sha256_string, sha256_file, sha256_state_t, &
-        sha256_init, sha256_update, sha256_final
+    use fx_hash, only: sha256_string, sha256_file
     implicit none
     private
 
@@ -66,14 +65,14 @@ contains
         character(len=HASH_LEN) :: key
 
         character(len=HASH_LEN) :: file_hash
-        type(sha256_state_t) :: state
+        character(len=:), allocatable :: state
         integer :: i
 
         key = ''
         if (n_dep_keys < 0 .or. n_dep_keys > size(dep_keys)) return
         call cache_source_tree_hash(filename, file_hash, include_dirs)
         if (len_trim(file_hash) == 0) return
-        call sha256_init(state)
+        state = ''
         call feed(state, 'fx-cache-schema-2')
         call feed(state, file_hash)
         call feed(state, trim(compiler))
@@ -81,7 +80,7 @@ contains
         do i = 1, n_dep_keys
             call feed(state, dep_keys(i))
         end do
-        key = sha256_final(state)
+        key = sha256_string(state)
     end function cache_key_for
 
     subroutine cache_source_tree_hash(filename, hash, include_dirs)
@@ -93,15 +92,15 @@ contains
         character(len=HASH_LEN), intent(out) :: hash
         character(len=*), intent(in), optional :: include_dirs(:)
 
-        type(sha256_state_t) :: state
+        character(len=:), allocatable :: state
         logical :: ok
 
         hash = ''
-        call sha256_init(state)
+        state = ''
         call feed(state, 'fx-source-tree-2')
         ok = .true.
         call accumulate_source_hashes(filename, state, 0, include_dirs, ok)
-        if (ok) hash = sha256_final(state)
+        if (ok) hash = sha256_string(state)
     end subroutine cache_source_tree_hash
 
     recursive subroutine accumulate_source_hashes(filename, state, depth, &
@@ -110,7 +109,7 @@ contains
         !! the file it resolves to. An include whose target cannot be read
         !! from the line (a macro name) makes the tree unkeyable.
         character(len=*), intent(in) :: filename
-        type(sha256_state_t), intent(inout) :: state
+        character(len=:), allocatable, intent(inout) :: state
         integer, intent(in) :: depth
         character(len=*), intent(in), optional :: include_dirs(:)
         logical, intent(inout) :: ok
@@ -169,17 +168,16 @@ contains
 
     subroutine feed(state, part)
         !! One length-prefixed part of a streamed digest.
-        type(sha256_state_t), intent(inout) :: state
+        character(len=:), allocatable, intent(inout) :: state
         character(len=*), intent(in) :: part
         character(len=32) :: len_text
         integer :: ln
 
         write (len_text, '(i0)') len(part)
         ln = len_trim(len_text)
-        call sha256_update(state, len_text(:ln), ln)
-        call sha256_update(state, ':', 1)
-        if (len(part) > 0) call sha256_update(state, part, len(part))
-        call sha256_update(state, achar(10), 1)
+        ! Collected and hashed once (sha256_string uses the CPU's SHA
+        ! instructions); the bytes, and so the digests, are unchanged.
+        state = state//len_text(:ln)//':'//part//achar(10)
     end subroutine feed
 
     subroutine resolve_include(source, name, include_dirs, path, angle)
@@ -336,20 +334,17 @@ contains
         integer, intent(in) :: n_parts
         character(len=HASH_LEN) :: key
 
-        type(sha256_state_t) :: state
+        character(len=:), allocatable :: state
         character(len=32) :: len_text
         integer :: i, ln
 
-        call sha256_init(state)
+        state = ''
         do i = 1, n_parts
             write (len_text, '(i0)') len_trim(parts(i))
             ln = len_trim(len_text)
-            call sha256_update(state, len_text(:ln), ln)
-            call sha256_update(state, ':', 1)
-            call sha256_update(state, trim(parts(i)), len_trim(parts(i)))
-            call sha256_update(state, achar(10), 1)
+            state = state//len_text(:ln)//':'//trim(parts(i))//achar(10)
         end do
-        key = sha256_final(state)
+        key = sha256_string(state)
     end function digest_parts
 
     subroutine file_size(path, size_bytes)
