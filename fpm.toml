@@ -79,6 +79,11 @@ source-dir = "test"
 main = "test_immutable_leases.f90"
 
 [[test]]
+name = "test_tiered_store"
+source-dir = "test"
+main = "test_tiered_store.f90"
+
+[[test]]
 name = "test_action_result_evict"
 source-dir = "test"
 main = "test_action_result_evict.f90"

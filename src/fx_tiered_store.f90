@@ -1,0 +1,360 @@
+module fx_tiered_store
+    !! RAM-first action store over the durable disk store, for build caches
+    !! that must not wear the disk. New results go to a RAM tier (tmpfs). A
+    !! result reaches the disk tier only when it is used again, so one-off
+    !! results never touch the disk, and a disk hit is copied back into RAM.
+    !! Both tiers are content addressed and verified on restore; losing the
+    !! RAM tier (reboot) only costs recomputation of unproven results.
+    !!
+    !! One RAM store serves every disk store of the user, so fo, fortcache
+    !! and Gremlin share a single bound. RAM keys are namespaced by the disk
+    !! store and its epoch file, so each cache directory stays independent
+    !! and deleting a disk store also retires its RAM entries. FX_CACHE_RAM=0 disables it,
+    !! FX_CACHE_RAM_DIR places it (default /dev/shm/fx-cache-<uid>) and
+    !! FX_CACHE_RAM_MAX_SIZE caps it (default 1/12 of physical memory, at
+    !! least 256M and at most 8G, never more than half the free tmpfs space).
+    !! tmpfs holds only what is stored, so the cap is a ceiling, not a claim.
+    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
+    use, intrinsic :: iso_fortran_env, only: int64
+    use fx_hash, only: sha256_string
+    use fx_immutable_manifest, only: immutable_tree_entry_t
+    use fx_immutable_store, only: immutable_store_blob_path
+    use fx_action_result_store, only: action_result_store_t, &
+        action_result_store_init, action_result_lookup, &
+        action_result_publish_files, action_result_action_key, ACTION_RESULT_OK
+    implicit none
+    private
+
+    integer, parameter, public :: TIER_NONE = 0, TIER_RAM = 1, TIER_DISK = 2
+
+    public :: tiered_read_store, tiered_write_store, tiered_ram_root, &
+        tiered_ram_max_bytes, tiered_key, tiered_flush
+
+    !! Reused results waiting for the disk: flushed in one batch once this
+    !! many bytes of queue accumulate or the oldest entry is this old.
+    integer(c_long_long), parameter :: FLUSH_BYTES = 16384_c_long_long
+    integer(c_long_long), parameter :: FLUSH_AGE = 300_c_long_long
+
+    interface
+        integer(c_long_long) function c_physical() bind(C, name='fx_tier_physical_bytes')
+            import :: c_long_long
+        end function c_physical
+        integer(c_long_long) function c_free(path) bind(C, name='fx_tier_free_bytes')
+            import :: c_char, c_long_long
+            character(kind=c_char), intent(in) :: path(*)
+        end function c_free
+        integer(c_int) function c_uid() bind(C, name='fx_tier_uid')
+            import :: c_int
+        end function c_uid
+        integer(c_int) function c_file_state(path, size, age) &
+                bind(C, name='fx_tier_file_state')
+            import :: c_char, c_int, c_long_long
+            character(kind=c_char), intent(in) :: path(*)
+            integer(c_long_long), intent(out) :: size, age
+        end function c_file_state
+        integer(c_int) function c_rename(from, to) bind(C, name='rename')
+            import :: c_char, c_int
+            character(kind=c_char), intent(in) :: from(*), to(*)
+        end function c_rename
+        integer(c_int) function c_unlink(path) bind(C, name='unlink')
+            import :: c_char, c_int
+            character(kind=c_char), intent(in) :: path(*)
+        end function c_unlink
+        integer(c_int) function c_getpid() bind(C, name='getpid')
+            import :: c_int
+        end function c_getpid
+    end interface
+
+contains
+
+    subroutine tiered_ram_root(disk_root, ram_root)
+        !! The shared RAM tier directory, or '' without a RAM tier.
+        character(len=*), intent(in) :: disk_root
+        character(len=:), allocatable, intent(out) :: ram_root
+        character(len=4096) :: value
+        integer :: length, status
+        logical :: exists
+
+        ram_root = ''
+        call get_environment_variable('FX_CACHE_RAM', value, length, status)
+        if (status == 0 .and. trim(value) == '0') return
+        call get_environment_variable('FX_CACHE_RAM_DIR', value, length, status)
+        if (status /= 0 .or. length == 0) then
+            inquire (file='/dev/shm/.', exist=exists)
+            if (.not. exists) return
+            write (value, '(a,i0)') '/dev/shm/fx-cache-', c_uid()
+        end if
+        ram_root = trim(value)
+    end subroutine tiered_ram_root
+
+    integer(int64) function tiered_ram_max_bytes(ram_root) result(cap)
+        character(len=*), intent(in) :: ram_root
+        character(len=64) :: text
+        integer(int64) :: physical, free, scale
+        integer :: n, ios, slash
+
+        call get_environment_variable('FX_CACHE_RAM_MAX_SIZE', text)
+        n = len_trim(text)
+        if (n > 0) then
+            scale = 1
+            select case (text(n:n))
+            case ('K', 'k')
+                scale = 1024_int64
+            case ('M', 'm')
+                scale = 1024_int64**2
+            case ('G', 'g')
+                scale = 1024_int64**3
+            case ('T', 't')
+                scale = 1024_int64**4
+            end select
+            if (scale > 1) n = n - 1
+            read (text(1:n), *, iostat=ios) cap
+            if (ios == 0 .and. cap > 0) then
+                cap = cap * scale
+                return
+            end if
+        end if
+        physical = c_physical()
+        cap = min(8_int64 * 1024_int64**3, &
+            max(256_int64 * 1024_int64**2, physical / 12_int64))
+        slash = index(ram_root, '/', back=.true.)
+        if (slash > 1) then
+            free = c_free(ram_root(1:slash - 1)//c_null_char)
+            if (free < 0) free = c_free('/dev/shm'//c_null_char)
+            if (free > 0) cap = min(cap, free / 2_int64)
+        end if
+    end function tiered_ram_max_bytes
+
+    function tiered_key(disk_root, store, key) result(tier_key)
+        !! The key to publish under in store: namespaced in the RAM tier.
+        character(len=*), intent(in) :: disk_root, key
+        type(action_result_store_t), intent(in) :: store
+        character(len=:), allocatable :: tier_key
+
+        tier_key = key
+        if (store%ram_tier) tier_key = ram_key(disk_root, key)
+    end function tiered_key
+
+    function ram_key(disk_root, key) result(namespaced)
+        character(len=*), intent(in) :: disk_root, key
+        character(len=64) :: namespaced
+
+        namespaced = sha256_string(trim(disk_root)//achar(0)//epoch(disk_root)// &
+            achar(0)//trim(key))
+    end function ram_key
+
+    function epoch(disk_root) result(id)
+        !! A per-disk-store token, created with the store; a new store (after
+        !! deletion) gets a new one.
+        character(len=*), intent(in) :: disk_root
+        character(len=64) :: id
+        integer :: unit, ios, values(8)
+        character(len=:), allocatable :: path
+
+        path = trim(disk_root)//'/ram-epoch'
+        id = ''
+        open (newunit=unit, file=path, status='old', action='read', iostat=ios)
+        if (ios == 0) then
+            read (unit, '(a)', iostat=ios) id
+            close (unit)
+            if (len_trim(id) > 0) return
+        end if
+        call date_and_time(values=values)
+        write (id, '(i0,8(1x,i0))') c_uid(), values
+        id = sha256_string(trim(id)//trim(disk_root))
+        open (newunit=unit, file=path, status='new', action='write', iostat=ios)
+        if (ios == 0) then
+            write (unit, '(a)') trim(id)
+            close (unit)
+        else
+            ! Another process created it first; use its token.
+            open (newunit=unit, file=path, status='old', action='read', iostat=ios)
+            if (ios == 0) then
+                read (unit, '(a)', iostat=ios) id
+                close (unit)
+            end if
+        end if
+    end function epoch
+
+    subroutine tiered_write_store(disk_root, store, ierr, disk_max_bytes)
+        !! Where a new result goes: the RAM tier, else the disk store. Publish
+        !! under tiered_key(disk_root, store, key).
+        character(len=*), intent(in) :: disk_root
+        type(action_result_store_t), intent(out) :: store
+        integer, intent(out) :: ierr
+        integer(int64), intent(in), optional :: disk_max_bytes
+        character(len=:), allocatable :: ram
+        type(action_result_store_t) :: disk
+
+        call tiered_ram_root(disk_root, ram)
+        if (len(ram) > 0) then
+            ! The disk store holds the epoch that namespaces RAM keys.
+            call action_result_store_init(disk, disk_root, ierr)
+            if (ierr /= 0) return
+            call action_result_store_init(store, ram, ierr, &
+                max_bytes=tiered_ram_max_bytes(ram))
+            store%ram_tier = .true.
+            if (ierr == 0) return
+        end if
+        if (present(disk_max_bytes)) then
+            call action_result_store_init(store, disk_root, ierr, &
+                max_bytes=disk_max_bytes)
+        else
+            call action_result_store_init(store, disk_root, ierr)
+        end if
+    end subroutine tiered_write_store
+
+    subroutine tiered_read_store(disk_root, key, use, store, tier, ierr, &
+            disk_max_bytes)
+        !! The tier holding key. With use=.true. (a restore, not a probe) a
+        !! RAM hit is persisted to disk, proving reuse, and a disk hit is
+        !! copied into RAM. Tier failures only reduce caching. Read store
+        !! under tiered_key(disk_root, store, key).
+        character(len=*), intent(in) :: disk_root, key
+        logical, intent(in) :: use
+        type(action_result_store_t), intent(out) :: store
+        integer, intent(out) :: tier, ierr
+        integer(int64), intent(in), optional :: disk_max_bytes
+        type(action_result_store_t) :: ram, disk
+        type(immutable_tree_entry_t), allocatable :: entries(:)
+        character(len=64) :: result_id
+        character(len=:), allocatable :: ram_root
+        logical :: have_ram
+        integer :: status
+
+        tier = TIER_NONE
+        call tiered_ram_root(disk_root, ram_root)
+        have_ram = .false.
+        if (len(ram_root) > 0) then
+            call action_result_store_init(ram, ram_root, status, &
+                max_bytes=tiered_ram_max_bytes(ram_root))
+            ram%ram_tier = .true.
+            have_ram = status == 0
+        end if
+        if (present(disk_max_bytes)) then
+            call action_result_store_init(disk, disk_root, ierr, &
+                max_bytes=disk_max_bytes)
+        else
+            call action_result_store_init(disk, disk_root, ierr)
+        end if
+        if (ierr /= 0 .and. .not. have_ram) return
+        if (have_ram) then
+            call action_result_lookup(ram, ram_key(disk_root, key), entries, &
+                result_id, status)
+            if (status == ACTION_RESULT_OK) then
+                tier = TIER_RAM
+                store = ram
+                ierr = 0
+                if (use) then
+                    ! Reuse proves value: protect it in RAM and queue it for
+                    ! the disk, which is written in batches, not per hit.
+                    call mark_hot(ram, ram_key(disk_root, key))
+                    call queue_persist(ram_root, disk_root, key)
+                    call maybe_flush(ram_root)
+                end if
+                return
+            end if
+        end if
+        if (.not. disk%initialized) return
+        call action_result_lookup(disk, key, entries, result_id, status)
+        store = disk
+        ierr = 0
+        if (status /= ACTION_RESULT_OK) return
+        tier = TIER_DISK
+        if (use .and. have_ram) then
+            ! A cold hit becomes hot again: RAM serves the next use.
+            call copy_result(disk, ram, ram_key(disk_root, key), entries)
+            call mark_hot(ram, ram_key(disk_root, key))
+        end if
+    end subroutine tiered_read_store
+
+    subroutine mark_hot(ram, key)
+        !! Move a RAM record into the protected segment of the evictor.
+        type(action_result_store_t), intent(in) :: ram
+        character(len=*), intent(in) :: key
+        character(len=64) :: id
+        integer :: unit, ios
+
+        id = action_result_action_key(key)
+        open (newunit=unit, file=ram%root_dir//'/actions/sha256/'//id(1:2)//'/'// &
+            id//'.hot', status='replace', action='write', iostat=ios)
+        if (ios == 0) close (unit)
+    end subroutine mark_hot
+
+    subroutine queue_persist(ram_root, disk_root, key)
+        character(len=*), intent(in) :: ram_root, disk_root, key
+        integer :: unit, ios
+
+        open (newunit=unit, file=ram_root//'/.fx-persist-queue', position='append', &
+            action='write', iostat=ios)
+        if (ios /= 0) return
+        write (unit, '(a)', iostat=ios) trim(disk_root)//achar(9)//trim(key)
+        close (unit)
+    end subroutine queue_persist
+
+    subroutine maybe_flush(ram_root)
+        character(len=*), intent(in) :: ram_root
+        integer(c_long_long) :: size, age
+
+        if (c_file_state(ram_root//'/.fx-persist-queue'//c_null_char, size, age) /= 0) &
+            return
+        if (size >= FLUSH_BYTES .or. age >= FLUSH_AGE) call tiered_flush()
+    end subroutine maybe_flush
+
+    subroutine tiered_flush()
+        !! Write every queued reused result to its disk store in one batch.
+        !! The queue is taken by rename, so concurrent flushers split it.
+        character(len=:), allocatable :: ram_root
+        character(len=4096) :: batch, line
+        type(action_result_store_t) :: ram, disk
+        type(immutable_tree_entry_t), allocatable :: entries(:), probe(:)
+        character(len=64) :: result_id
+        integer :: unit, ios, tab, status
+
+        call tiered_ram_root('', ram_root)
+        if (len(ram_root) == 0) return
+        write (batch, '(a,i0)') ram_root//'/.fx-persist-batch-', c_getpid()
+        if (c_rename(ram_root//'/.fx-persist-queue'//c_null_char, &
+            trim(batch)//c_null_char) /= 0) return
+        call action_result_store_init(ram, ram_root, status)
+        if (status /= 0) return
+        ram%ram_tier = .true.
+        open (newunit=unit, file=trim(batch), status='old', action='read', iostat=ios)
+        if (ios /= 0) return
+        do
+            read (unit, '(a)', iostat=ios) line
+            if (ios /= 0) exit
+            tab = index(line, achar(9))
+            if (tab < 2) cycle
+            call action_result_store_init(disk, line(1:tab - 1), status)
+            if (status /= 0) cycle
+            call action_result_lookup(disk, trim(line(tab + 1:)), probe, result_id, &
+                status)
+            if (status == ACTION_RESULT_OK) cycle
+            call action_result_lookup(ram, ram_key(line(1:tab - 1), &
+                trim(line(tab + 1:))), entries, result_id, status)
+            if (status /= ACTION_RESULT_OK) cycle
+            call copy_result(ram, disk, trim(line(tab + 1:)), entries)
+        end do
+        close (unit)
+        status = c_unlink(trim(batch)//c_null_char)
+    end subroutine tiered_flush
+
+    subroutine copy_result(from, to, key, entries)
+        type(action_result_store_t), intent(in) :: from, to
+        character(len=*), intent(in) :: key
+        type(immutable_tree_entry_t), intent(in) :: entries(:)
+        type(immutable_tree_entry_t), allocatable :: copy(:)
+        character(len=4096), allocatable :: sources(:)
+        character(len=64) :: result_id
+        integer :: i, status
+
+        allocate (copy(size(entries)), sources(size(entries)))
+        do i = 1, size(entries)
+            copy(i) = entries(i)
+            sources(i) = immutable_store_blob_path(from%objects, entries(i)%object_id)
+        end do
+        call action_result_publish_files(to, key, sources, copy, result_id, status)
+    end subroutine copy_result
+
+end module fx_tiered_store

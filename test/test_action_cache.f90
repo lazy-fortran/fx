@@ -12,6 +12,7 @@ program test_action_cache
         action_result_store_init, action_result_preview, action_result_file_mode, &
         action_result_manifest_preview, ACTION_RESULT_OK, ACTION_RESULT_CORRUPT
     use fx_immutable_manifest, only: immutable_tree_entry_t
+    use fx_tiered_store, only: tiered_read_store, tiered_key, tiered_flush
     use fx_immutable_store, only: immutable_store_blob_path
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_chmod
     use fx_test, only: test_suite_t, test_suite_init, test_assert, &
@@ -23,6 +24,11 @@ program test_action_cache
     integer :: hook_calls = 0
 
     call test_suite_init(suite, 'fx_action_cache')
+    ! Tiering stays on, but in a private RAM tier: these cases corrupt
+    ! payloads, which must never touch the user's shared tier.
+    call private_ram_tier(temp_root('ram-tier'))
+
+
     call test_root_resolution(suite)
     call test_action_round_trip(suite)
     call test_concurrent_round_trip(suite)
@@ -40,6 +46,20 @@ program test_action_cache
     call test_suite_exit(suite)
 
 contains
+
+    subroutine private_ram_tier(dir)
+        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
+        character(len=*), intent(in) :: dir
+        interface
+            integer(c_int) function setenv(n, v, o) bind(C, name='setenv')
+                import :: c_char, c_int
+                character(kind=c_char), intent(in) :: n(*), v(*)
+                integer(c_int), value :: o
+            end function setenv
+        end interface
+        if (setenv('FX_CACHE_RAM_DIR'//c_null_char, dir//c_null_char, 1_c_int) /= 0) &
+            stop 2
+    end subroutine private_ram_tier
 
     subroutine test_concurrent_round_trip(suite)
         type(test_suite_t), intent(inout) :: suite
@@ -288,6 +308,9 @@ contains
         type(test_suite_t), intent(inout) :: suite
         type(cache_t) :: c
         type(action_result_store_t) :: result_store
+        character(len=:), allocatable :: warm_key, disk_blob
+        type(action_result_store_t) :: disk_store
+        integer :: tier
         type(immutable_tree_entry_t), allocatable :: entries(:)
         character(len=:), allocatable :: root, object_file, blob_path
         character(len=HASH_LEN) :: result_id
@@ -304,11 +327,13 @@ contains
             [character(len=1) ::], &
             result_id, ierr)
         call test_assert(suite, ierr == 0, 'publish the warm action result')
-        call action_result_store_init(result_store, &
-            root//'/cache/store/v2', ierr)
+        ! The tier that holds the result (RAM first) and its key there.
+        call tiered_read_store(root//'/cache/store/v2', 'warm-result', .false., &
+            result_store, tier, ierr)
         call test_assert_equal_int(suite, ACTION_RESULT_OK, ierr, &
             'warm action result store opens')
-        call action_result_preview(result_store, 'warm-result', entries, &
+        warm_key = tiered_key(root//'/cache/store/v2', result_store, 'warm-result')
+        call action_result_preview(result_store, warm_key, entries, &
             result_id, ierr)
         call test_assert_equal_int(suite, ACTION_RESULT_OK, ierr, &
             'warm result manifest validates')
@@ -327,7 +352,7 @@ contains
         blob_path = immutable_store_blob_path(result_store%objects, &
             entries(1)%object_id)
 
-        epoch_before = read_lease_epoch(root//'/cache/store/v2')
+        epoch_before = read_lease_epoch(result_store%root_dir)
         call test_assert(suite, epoch_before < 0, &
             'action publication writes no shared lease metadata')
         call cache_restore_action(c, 'warm-result', object_file, root, restored)
@@ -335,22 +360,28 @@ contains
             'matching local object validates against the action result')
         call test_assert(suite, file_has_bytes(object_file, 'WARM OBJECT BYTES'), &
             'warm validation preserves the actual local object')
-        epoch_after = read_lease_epoch(root//'/cache/store/v2')
+        epoch_after = read_lease_epoch(result_store%root_dir)
         call test_assert(suite, epoch_after < 0, &
             'warm local validation writes no shared lease metadata')
 
-        cleanup = fx_test_chmod(blob_path, 420)
-        call test_assert_equal_int(suite, 0, cleanup, &
-            'test makes the immutable payload writable for corruption')
-        call write_file(blob_path, 'CORRUPTED RESULT OBJECT')
-        cleanup = fx_test_chmod(blob_path, 292)
-        call test_assert_equal_int(suite, 0, cleanup, &
-            'test restores immutable payload permissions')
-        call action_result_manifest_preview(result_store, 'warm-result', entries, &
+        ! The restore above proved reuse and queued the result for the disk.
+        call tiered_flush()
+        call action_result_store_init(disk_store, root//'/cache/store/v2', ierr)
+        disk_blob = immutable_store_blob_path(disk_store%objects, entries(1)%object_id)
+        call corrupt(suite, blob_path)
+        call write_file(object_file, 'DIFFERENT LOCAL OBJECT')
+        call cache_restore_action(c, 'warm-result', object_file, root, restored)
+        call test_assert(suite, restored .and. &
+            file_has_bytes(object_file, 'WARM OBJECT BYTES'), &
+            'a corrupt RAM copy falls back to the intact disk copy')
+        ! With every copy corrupt no tier may produce a hit.
+        call corrupt(suite, blob_path)
+        if (disk_blob /= blob_path) call corrupt(suite, disk_blob)
+        call action_result_manifest_preview(result_store, warm_key, entries, &
             result_id, ierr)
         call test_assert_equal_int(suite, ACTION_RESULT_OK, ierr, &
             'manifest-only preview does not accept or inspect payload bytes')
-        call action_result_preview(result_store, 'warm-result', entries, &
+        call action_result_preview(result_store, warm_key, entries, &
             result_id, ierr)
         call test_assert_equal_int(suite, ACTION_RESULT_CORRUPT, ierr, &
             'validated preview rejects a corrupt payload graph')
@@ -373,6 +404,7 @@ contains
 
         cleanup = fx_test_remove_tree(blob_path)
         call test_assert(suite, cleanup == 0, 'test removes the immutable object')
+        if (disk_blob /= blob_path) cleanup = fx_test_remove_tree(disk_blob)
         call cache_restore_action(c, 'warm-result', object_file, root, restored)
         call test_assert(suite, .not. restored, &
             'missing immutable object falls through without a warm hit')
@@ -380,6 +412,20 @@ contains
             'missing immutable object leaves the local output intact')
         call cleanup_tree(root)
     end subroutine test_action_result_warm_validation
+
+    subroutine corrupt(suite, path)
+        type(test_suite_t), intent(inout) :: suite
+        character(len=*), intent(in) :: path
+        integer :: status
+
+        status = fx_test_chmod(path, 420)
+        call test_assert_equal_int(suite, 0, status, &
+            'test makes the immutable payload writable for corruption')
+        call write_file(path, 'CORRUPTED RESULT OBJECT')
+        status = fx_test_chmod(path, 292)
+        call test_assert_equal_int(suite, 0, status, &
+            'test restores immutable payload permissions')
+    end subroutine corrupt
 
     subroutine test_smod_requirement(suite)
         type(test_suite_t), intent(inout) :: suite
