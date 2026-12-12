@@ -1,7 +1,8 @@
 program test_mcp_system
     use iso_c_binding, only: c_char
     use, intrinsic :: iso_fortran_env, only: output_unit
-    use fx_mcp, only: mcp_read_message, MCP_READ_TIMEOUT, MCP_FRAME_UNKNOWN
+    use fx_mcp, only: mcp_read_message, MCP_READ_TIMEOUT, MCP_FRAME_UNKNOWN, &
+        mcp_input_buffered
     use fx_mcp, only: MCP_FRAME_BARE_JSON, MCP_FRAME_CONTENT_LENGTH
     use mcp_test_json, only: document_t,parse_json,child,string_is,atom_is,array_size
     use fx_test_process, only: test_process_t, test_process_spawn_piped, &
@@ -50,12 +51,14 @@ contains
         call mcp_read_message(message, len(message), framing, eof, status, &
             timeout_ms=100)
         if (eof .or. status /= MCP_READ_TIMEOUT) error stop 'idle read is not a timeout'
+        if (mcp_input_buffered()) error stop 'idle input reports buffered bytes'
         write(*, '(a)') 'idle'
         flush(output_unit)
         call mcp_read_message(message, len(message), framing, eof, status, &
             timeout_ms=100)
         if (eof .or. status /= MCP_READ_TIMEOUT) &
             error stop 'partial read is not a timeout'
+        if (.not. mcp_input_buffered()) error stop 'partial input is not reported'
         write(*, '(a)') 'partial'
         flush(output_unit)
         if (framed) then
@@ -76,6 +79,7 @@ contains
         else
             if (trim(message) /= '{"payload":"bare"}') error stop 'bare bytes changed'
         end if
+        if (mcp_input_buffered()) error stop 'a returned message stays reported'
         write(*, '(a)') 'complete'
         flush(output_unit)
         call mcp_read_message(message, len(message), framing, eof, status, &
