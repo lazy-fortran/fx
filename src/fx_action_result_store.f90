@@ -93,15 +93,17 @@ module fx_action_result_store
     ! Size policy applied after publications (see action_result_store_policy).
     integer(int64), save :: policy_max_bytes = 10_int64 * 1024_int64**3
     integer(int64), save :: policy_grace = 3600_int64
+    integer(int64), save :: policy_max_age = 0_int64
     integer(int64), save :: policy_interval = 300_int64
     integer(int64), save :: policy_temp_age = 86400_int64
 
     interface
         integer(c_int) function c_store_evict(root, max_bytes, low_bytes, grace, &
-                temp_age, stats) bind(C, name='fx_store_evict')
+                temp_age, max_age, stats) bind(C, name='fx_store_evict')
             import :: c_int, c_char, c_long_long
             character(kind=c_char), intent(in) :: root(*)
-            integer(c_long_long), value :: max_bytes, low_bytes, grace, temp_age
+            integer(c_long_long), value :: max_bytes, low_bytes, grace, temp_age, &
+                max_age
             integer(c_long_long), intent(out) :: stats(7)
         end function c_store_evict
         integer(c_int) function c_store_evict_due(root, interval) &
@@ -368,14 +370,16 @@ contains
     end subroutine action_result_publish
 
     subroutine action_result_store_policy(max_bytes, grace_seconds, &
-            interval_seconds, temp_age_seconds)
+            interval_seconds, temp_age_seconds, max_age_seconds)
         !! Set the size policy for this process. max_bytes 0 disables the cap.
+        !! Records unused for max_age_seconds are evicted even under the cap
+        !! (0, the default, disables the age limit; it is at least the grace).
         !! Entries used or published within grace_seconds are never evicted,
         !! so the cap is soft while that much data is in active use. Reads
         !! refresh a record's last-use stamp at a quarter of the grace period
         !! (at most every 300 s), which keeps used entries out of eviction.
         integer(int64), intent(in), optional :: max_bytes, grace_seconds, &
-            interval_seconds, temp_age_seconds
+            interval_seconds, temp_age_seconds, max_age_seconds
 
         if (present(max_bytes)) policy_max_bytes = max(0_int64, max_bytes)
         if (present(grace_seconds)) policy_grace = max(4_int64, grace_seconds)
@@ -383,14 +387,16 @@ contains
             policy_interval = max(0_int64, interval_seconds)
         if (present(temp_age_seconds)) &
             policy_temp_age = max(policy_grace, temp_age_seconds)
+        if (present(max_age_seconds)) policy_max_age = max(0_int64, max_age_seconds)
         call c_set_touch_interval(int(min(300_int64, policy_grace / 4_int64), &
             c_long_long))
     end subroutine action_result_store_policy
 
     subroutine action_result_evict(store, stats, ierr, max_bytes)
         !! Enforce the size cap now: retire least recently used records and
-        !! delete unreachable objects down to 80 % of the cap, sparing
-        !! everything used within the grace period; remove stale staging files.
+        !! delete unreachable objects down to 80 % of the cap, and retire
+        !! records older than the age limit, sparing everything used within
+        !! the grace period; remove stale staging files.
         type(action_result_store_t), intent(in) :: store
         type(action_result_evict_stats_t), intent(out) :: stats
         integer, intent(out) :: ierr
@@ -405,7 +411,8 @@ contains
         if (cap == 0_c_long_long) cap = huge(cap)
         rc = c_store_evict(store%root_dir//c_null_char, cap, &
             cap - cap / 5_c_long_long, int(policy_grace, c_long_long), &
-            int(policy_temp_age, c_long_long), raw)
+            int(policy_temp_age, c_long_long), int(policy_max_age, c_long_long), &
+            raw)
         stats%bytes_before = raw(1)
         stats%bytes_after = raw(2)
         stats%actions = raw(3)
