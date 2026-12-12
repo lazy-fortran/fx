@@ -321,6 +321,7 @@ contains
         type(immutable_tree_entry_t), allocatable :: entries(:), probe(:)
         character(len=64) :: result_id
         integer :: unit, ios, tab, status
+        logical :: store_exists
 
         ! Store evictions found due during the work run here, after it.
         call action_result_run_maintenance()
@@ -339,6 +340,11 @@ contains
             if (ios /= 0) exit
             tab = index(line, achar(9))
             if (tab < 2) cycle
+            ! A store deleted since the result was queued stays deleted: its
+            ! RAM entries are retired with its epoch, and opening it would
+            ! create it again in a directory its owner removed.
+            inquire (file=line(1:tab - 1)//'/ram-epoch', exist=store_exists)
+            if (.not. store_exists) cycle
             call action_result_store_init(disk, line(1:tab - 1), status)
             if (status /= 0) cycle
             call action_result_lookup(disk, trim(line(tab + 1:)), probe, result_id, &
