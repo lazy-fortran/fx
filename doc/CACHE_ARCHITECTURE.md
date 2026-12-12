@@ -24,7 +24,7 @@ branch) were written to disk although nothing read them again.
 | Admission to disk | A result is queued for disk when it is restored a second time (proven reuse). The queue is flushed in one batch when it reaches 16 KiB or its oldest entry is 5 min old, or when a program calls `tiered_flush`. One-off results never reach the disk. |
 | Promotion | A disk hit is copied into RAM and marked hot, so the next use reads no disk. |
 | Eviction | Segmented LRU: records are cold until reused, then hot (a `<id>.hot` marker). The evictor removes cold records first, least recently used first, and hot records only when no cold record is left. A scan of one-off results cannot evict reused ones. Unused entries also expire after `max_age`. |
-| RAM budget | One RAM store for all disk stores of a user, so fo, fortcache and any number of Gremlin lanes share one cap: 1/12 of physical memory, at least 256 MiB, at most 8 GiB, and at most half of the free tmpfs space (8 GiB on a 96 GB machine). tmpfs holds only what is stored, so the cap is a ceiling. `FX_CACHE_RAM_MAX_SIZE` overrides it. |
+| RAM budget | One budget per user for all build caches: 1/12 of physical memory, at least 256 MiB, at most 8 GiB (8 GiB on a 96 GB machine). The single RAM store, shared by fo, fortcache and every Gremlin lane, takes 3/4 (and at most half of the free tmpfs space); fo Gremlin's working trees take 1/4. tmpfs holds only what is stored, so the budget is a ceiling. `FX_CACHE_RAM_MAX_SIZE` overrides the store's share. |
 | Isolation | RAM keys are `SHA-256(disk store path, epoch, key)`. The epoch is a token file in the disk store, so each cache directory stays independent, and deleting a disk store (`fo clean --cache`) retires its RAM entries. Blobs are shared across stores, since equal bytes have equal names. |
 | Durability | No `fsync` in either tier by default: every entry can be recomputed. A restore verifies each blob's hash, a damaged upper-tier copy falls back to the intact lower tier, and a damaged blob is replaced on the next publication. A crash or reboot loses only RAM entries that never proved reuse. |
 | Configuration | `FX_CACHE_RAM=0` disables the RAM tier, `FX_CACHE_RAM_DIR` places it. `FO_CACHE_SYNC=1` and `FORTCACHE_SYNC=1` restore per-entry `fsync`. |
@@ -54,8 +54,6 @@ branch) were written to disk although nothing read them again.
 
 ## Open
 
-- Gremlin generations and execution views still live on disk under
-  `~/.cache/fo/gremlin`; they move into the RAM budget next.
 - Hot records lose protection only by age; a decaying multi-level counter
   (Redis LFU) would let long-unused hot records drop back to cold sooner.
 - A remote tier (fo PR #369) would sit below the disk tier with the same
