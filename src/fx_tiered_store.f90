@@ -44,6 +44,10 @@ module fx_tiered_store
         integer(c_long_long) function c_physical() bind(C, name='fx_tier_physical_bytes')
             import :: c_long_long
         end function c_physical
+        integer(c_long_long) function c_total(path) bind(C, name='fx_tier_total_bytes')
+            import :: c_char, c_long_long
+            character(kind=c_char), intent(in) :: path(*)
+        end function c_total
         integer(c_long_long) function c_free(path) bind(C, name='fx_tier_free_bytes')
             import :: c_char, c_long_long
             character(kind=c_char), intent(in) :: path(*)
@@ -105,10 +109,28 @@ contains
 
     integer(int64) function tiered_ram_max_bytes(ram_root) result(cap)
         character(len=*), intent(in) :: ram_root
-        character(len=64) :: text
-        integer(int64) :: free, scale
-        integer :: n, ios, slash
+        integer(int64) :: free
+        logical :: explicit
+        integer :: slash
 
+        cap = ram_cap_setting(explicit)
+        if (explicit) return
+        slash = index(ram_root, '/', back=.true.)
+        if (slash > 1) then
+            free = c_free(ram_root(1:slash - 1)//c_null_char)
+            if (free < 0) free = c_free('/dev/shm'//c_null_char)
+            if (free > 0) cap = min(cap, free / 2_int64)
+        end if
+    end function tiered_ram_max_bytes
+
+    integer(int64) function ram_cap_setting(explicit) result(cap)
+        !! FX_CACHE_RAM_MAX_SIZE, else 3/4 of tiered_ram_budget.
+        logical, intent(out) :: explicit
+        character(len=64) :: text
+        integer(int64) :: scale
+        integer :: n, ios
+
+        explicit = .false.
         call get_environment_variable('FX_CACHE_RAM_MAX_SIZE', text)
         n = len_trim(text)
         if (n > 0) then
@@ -127,17 +149,12 @@ contains
             read (text(1:n), *, iostat=ios) cap
             if (ios == 0 .and. cap > 0) then
                 cap = cap * scale
+                explicit = .true.
                 return
             end if
         end if
         cap = tiered_ram_budget() / 4_int64 * 3_int64
-        slash = index(ram_root, '/', back=.true.)
-        if (slash > 1) then
-            free = c_free(ram_root(1:slash - 1)//c_null_char)
-            if (free < 0) free = c_free('/dev/shm'//c_null_char)
-            if (free > 0) cap = min(cap, free / 2_int64)
-        end if
-    end function tiered_ram_max_bytes
+    end function ram_cap_setting
 
     integer(int64) function tiered_ram_budget() result(budget)
         !! The user's RAM budget for all build caches: 1/12 of physical
@@ -267,16 +284,44 @@ contains
         character(len=:), allocatable :: tier_key
 
         original = entries
-        call tiered_key_into(disk_root, store, key, tier_key)
-        call action_result_publish_files(store, tier_key, sources, entries, &
-            result_id, ierr)
-        if (.not. store%ram_tier .or. ierr == ACTION_RESULT_OK .or. &
-            ierr == ACTION_RESULT_CONFLICT .or. ierr == ACTION_RESULT_INVALID) return
+        if (ram_has_room(disk_root, sources) .or. .not. store%ram_tier) then
+            call tiered_key_into(disk_root, store, key, tier_key)
+            call action_result_publish_files(store, tier_key, sources, entries, &
+                result_id, ierr)
+            if (.not. store%ram_tier .or. ierr == ACTION_RESULT_OK .or. &
+                ierr == ACTION_RESULT_CONFLICT .or. ierr == ACTION_RESULT_INVALID) return
+        end if
         entries = original
         call action_result_store_init(disk, disk_root, ierr)
         if (ierr /= 0) return
         call action_result_publish_files(disk, key, sources, entries, result_id, ierr)
     end subroutine tiered_publish_files
+
+    logical function ram_has_room(disk_root, sources) result(room)
+        !! The RAM tier takes a result only while min(half its filesystem,
+        !! its configured cap) stays free afterwards: a build must not starve
+        !! other users of /dev/shm (shared-memory IPC fails with SIGBUS on a
+        !! full tmpfs), and eviction runs only after the work.
+        character(len=*), intent(in) :: disk_root, sources(:)
+        character(len=:), allocatable :: ram
+        integer(int64) :: need, bytes
+        integer(c_long_long) :: free, total
+        integer :: i
+        logical :: explicit
+
+        room = .true.
+        call tiered_ram_root(disk_root, ram)
+        if (len(ram) == 0) return
+        free = c_free(ram//c_null_char)
+        total = c_total(ram//c_null_char)
+        if (free < 0 .or. total <= 0) return
+        need = 0
+        do i = 1, size(sources)
+            inquire (file=trim(sources(i)), size=bytes)
+            if (bytes > 0) need = need + bytes
+        end do
+        room = free - need >= min(total / 2, ram_cap_setting(explicit))
+    end function ram_has_room
 
     subroutine tiered_read_store(disk_root, key, use, store, tier, ierr, &
             disk_max_bytes)
