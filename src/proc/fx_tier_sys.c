@@ -19,6 +19,12 @@ long long fx_tier_free_bytes(const char *path) {
     return (long long)fs.f_bavail * (long long)fs.f_frsize;
 }
 
+long long fx_tier_total_bytes(const char *path) {
+    struct statvfs fs;
+    if (statvfs(path, &fs) != 0) return -1;
+    return (long long)fs.f_blocks * (long long)fs.f_frsize;
+}
+
 int fx_tier_uid(void) { return (int)getuid(); }
 
 #include <sys/stat.h>
