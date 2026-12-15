@@ -18,6 +18,12 @@ Public consumer contracts and independently correct behavior remain binding.
 - Reclaim unneeded immutable material safely and with bounded maintenance (#44),
   enabling deletion only after live consumer ownership is fully covered.
 
+- Move the general modules (`fx_string`, `fx_json_*`, `fx_cli`, `fx_mcp`,
+  `fx_hash`, `fx_dag`, `fx_test`) into
+  [fortstd](https://github.com/lazy-fortran/fortstd), the base library of all
+  lazy-fortran packages (Chris, 2026-12-15). fx keeps fo's build infrastructure
+  and depends on fortstd, and fx and fo switch in the same delivery.
+
 ## Required outcomes
 
 | Area | Success |
