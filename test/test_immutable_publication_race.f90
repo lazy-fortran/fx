@@ -1,11 +1,11 @@
 program test_immutable_publication_race
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_ptr, c_long_long, &
         c_null_char, c_associated
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_suite_summary, test_suite_exit
     use fx_proc, only: proc_pid
     use fx_path, only: path_dirname
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_immutable_store, only: immutable_store_t, immutable_tree_entry_t, &
         immutable_store_init, immutable_store_put_blob, immutable_store_blob_path, &
         immutable_store_tree_path, IMMUTABLE_OK, IMMUTABLE_BLOB

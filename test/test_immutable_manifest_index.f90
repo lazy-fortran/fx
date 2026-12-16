@@ -3,8 +3,8 @@ program test_immutable_manifest_index
         immutable_entries_canonical, &
         immutable_manifest_serialize, IMMUTABLE_BLOB
     use fx_immutable_constants, only: IMMUTABLE_OK, IMMUTABLE_INVALID
-    use fx_hash, only: sha256_string
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_hash, only: sha256_string
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, &
         test_suite_summary, test_suite_exit
     implicit none

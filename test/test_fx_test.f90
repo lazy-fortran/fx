@@ -4,7 +4,7 @@ program test_fx_test
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     use fx_test_process, only: test_process_t, test_process_spawn_piped, &
         test_process_read, test_process_close
-    use fx_test, only: test_suite_t, test_suite_init, &
+    use fortstd_test, only: test_suite_t, test_suite_init, &
         test_assert, test_assert_equal_int, &
         test_assert_equal_str, test_assert_equal_real, &
         test_suite_summary, test_suite_summary_line, test_suite_exit, &

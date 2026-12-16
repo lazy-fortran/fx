@@ -1,5 +1,5 @@
 program test_path
-    use fx_test, only: test_suite_t, test_suite_init, &
+    use fortstd_test, only: test_suite_t, test_suite_init, &
         test_suite_summary, test_suite_exit, &
         test_assert, test_assert_equal_str
     use fx_path, only: path_join, path_dirname, path_basename, &

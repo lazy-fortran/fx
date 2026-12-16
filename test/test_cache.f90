@@ -3,7 +3,7 @@ program test_cache
         cache_store, cache_restore, cache_store_bytes, &
         cache_restore_bytes, cache_evict, cache_gc, &
         cache_stats
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, &
         test_suite_summary, test_suite_exit
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char

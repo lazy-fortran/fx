@@ -15,7 +15,7 @@ program test_action_cache
     use fx_tiered_store, only: tiered_read_store, tiered_key, tiered_flush
     use fx_immutable_store, only: immutable_store_blob_path
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_chmod
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
     implicit none

@@ -1,9 +1,9 @@
 program test_mcp_system
     use iso_c_binding, only: c_char
     use, intrinsic :: iso_fortran_env, only: output_unit
-    use fx_mcp, only: mcp_read_message, MCP_READ_TIMEOUT, MCP_FRAME_UNKNOWN, &
+    use fortmcp, only: mcp_read_message, MCP_READ_TIMEOUT, MCP_FRAME_UNKNOWN, &
         mcp_input_buffered
-    use fx_mcp, only: MCP_FRAME_BARE_JSON, MCP_FRAME_CONTENT_LENGTH
+    use fortmcp, only: MCP_FRAME_BARE_JSON, MCP_FRAME_CONTENT_LENGTH
     use mcp_test_json, only: document_t,parse_json,child,string_is,atom_is,array_size
     use fx_test_process, only: test_process_t, test_process_spawn_piped, &
         test_process_is_executable, test_process_write, test_process_read, &

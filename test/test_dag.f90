@@ -1,5 +1,5 @@
 program test_dag
-    use fx_test, only: test_suite_t, test_suite_init, &
+    use fortstd_test, only: test_suite_t, test_suite_init, &
         test_suite_summary, test_suite_exit, &
         test_assert, test_assert_equal_int
     use fx_dag, only: dag_t, dag_init, dag_add_node, &

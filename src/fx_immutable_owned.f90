@@ -1,7 +1,7 @@
 module fx_immutable_owned
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_ptr, &
         c_null_char
-    use fx_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+    use fortstd_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
         sha256_stream_release, sha256_stream_t, &
         sha256_string
     use fx_immutable_constants, only: IMMUTABLE_OK, IMMUTABLE_IO_ERROR, &

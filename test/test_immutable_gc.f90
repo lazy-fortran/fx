@@ -1,8 +1,8 @@
 program test_immutable_gc
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_suite_summary, test_suite_exit
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_test_process, only: test_process_spawn, test_process_wait_once, &
         test_process_signal, test_process_clock_ms, test_process_sleep_ms
     use fx_proc, only: proc_pid

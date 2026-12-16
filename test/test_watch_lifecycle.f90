@@ -4,7 +4,7 @@ program test_watch_lifecycle
         fx_test_descriptor_count
     use fx_watch, only: watcher_t, watcher_init, watcher_add, watcher_remove, &
         watcher_poll, watcher_close
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, test_suite_exit
     implicit none
     interface
