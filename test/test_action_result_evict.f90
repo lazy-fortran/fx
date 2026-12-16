@@ -6,7 +6,7 @@ program test_action_result_evict
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
         c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_suite_summary, test_suite_exit
     use fx_proc, only: proc_pid
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_temp_root

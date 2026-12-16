@@ -2,7 +2,7 @@ module fx_action_result_store
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
         c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_cache_key, only: cache_digest
     use fx_immutable_constants, only: IMMUTABLE_OK, IMMUTABLE_CORRUPT, &
         IMMUTABLE_MISSING

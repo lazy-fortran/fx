@@ -24,7 +24,7 @@ fo build
 fo test
 ```
 
-No package dependencies; C sources in `src/proc` provide system interfaces.
+Depends on fortstd and fortmcp; C sources in `src/proc` provide system interfaces.
 OpenMP parallel directives appear as comments in routines where parallelism applies.
 
 ## Rules

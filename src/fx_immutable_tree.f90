@@ -1,7 +1,7 @@
 module fx_immutable_tree
     use, intrinsic :: iso_c_binding, only: c_int, c_null_char, &
         c_ptr, c_associated
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_immutable_store, only: immutable_store_t, IMMUTABLE_OK, &
         IMMUTABLE_IO_ERROR, IMMUTABLE_INVALID, IMMUTABLE_MISSING, &
         IMMUTABLE_CORRUPT, IMMUTABLE_UNSUPPORTED, &

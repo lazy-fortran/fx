@@ -4,7 +4,7 @@ module fx_action_cache
         cache_digest, cache_file_digest, hash_mod_file, &
         cache_file_content_key, cache_set_file_hash_hook, &
         cache_clear_file_hash_hook
-    use fx_string, only: to_lower
+    use fortstd_string, only: to_lower
     use fx_immutable_manifest, only: immutable_tree_entry_t
     use fx_immutable_store, only: immutable_store_hash_file, &
         immutable_store_blob_path

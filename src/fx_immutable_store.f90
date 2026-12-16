@@ -3,7 +3,7 @@ module fx_immutable_store
         c_null_char, c_ptr, c_associated
     use, intrinsic :: iso_fortran_env, only: int64
     use fx_path, only: path_normalize_into
-    use fx_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+    use fortstd_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
         sha256_stream_release, sha256_stream_t
     use fx_immutable_owned, only: owned_open_store, owned_open_verified, &
         owned_close, owned_begin_path, owned_dispose, owned_materialize_blob, &

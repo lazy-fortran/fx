@@ -1,7 +1,7 @@
 module fx_immutable_root_compact
     !! Bounded conversion of old Fo blob roots into one verified Fx tree root.
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_size_t, c_null_char
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_immutable_manifest, only: immutable_tree_entry_t, &
         immutable_entries_canonical, immutable_manifest_encode, IMMUTABLE_BLOB
     use fx_immutable_store, only: immutable_store_t, immutable_lease_t, &

@@ -1,5 +1,5 @@
 module fx_cache_key
-    use fx_hash, only: sha256_string, sha256_file
+    use fortstd_hash, only: sha256_string, sha256_file
     implicit none
     private
 

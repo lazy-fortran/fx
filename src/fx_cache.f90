@@ -7,7 +7,7 @@ module fx_cache
         cache_sort_entries, cache_clean_empty_dirs, &
         cache_copy_file, cache_write_bytes_file, &
         cache_read_bytes_file
-    use fx_hash, only: xxhash64, hash_to_hex
+    use fortstd_hash, only: xxhash64, hash_to_hex
     use fx_path, only: path_exists, path_normalize_into
     implicit none
     private

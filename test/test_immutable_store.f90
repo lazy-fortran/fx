@@ -1,10 +1,10 @@
 program test_immutable_store
     use, intrinsic :: iso_fortran_env, only: int64
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long, c_null_char
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
-    use fx_hash, only: sha256_string, sha256_file
+    use fortstd_hash, only: sha256_string, sha256_file
     use fx_immutable_store, only: immutable_store_t, immutable_tree_entry_t, &
         IMMUTABLE_OK, IMMUTABLE_MISSING, IMMUTABLE_CORRUPT, &
         IMMUTABLE_INVALID, IMMUTABLE_UNSUPPORTED, IMMUTABLE_BLOB, &

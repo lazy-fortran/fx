@@ -1,12 +1,12 @@
 program test_diag
-    use fx_test, only: test_suite_t, test_suite_init, &
+    use fortstd_test, only: test_suite_t, test_suite_init, &
         test_suite_summary, test_suite_exit, &
         test_assert, test_assert_equal_str, &
         test_assert_equal_int
     use fx_diag, only: diag_t, diag_new, diag_to_string, diag_to_json, &
         diags_to_json, diag_strip_prefix, &
         DIAG_ERROR, DIAG_WARNING, DIAG_INFO, DIAG_HINT
-    use fx_json_build, only: json_builder_t, json_new, json_to_string
+    use fortstd_json_build, only: json_builder_t, json_new, json_to_string
     implicit none
 
     type(test_suite_t) :: suite

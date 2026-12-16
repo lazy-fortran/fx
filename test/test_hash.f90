@@ -1,11 +1,11 @@
 program test_hash
     use, intrinsic :: iso_c_binding, only: c_char, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
-    use fx_test, only: test_suite_t, test_suite_init, &
+    use fortstd_test, only: test_suite_t, test_suite_init, &
         test_suite_summary, test_suite_exit, &
         test_assert, test_assert_equal_str, &
         test_assert_equal_int
-    use fx_hash, only: fnv1a_string, fnv1a_file, xxhash64, xxhash64_file, &
+    use fortstd_hash, only: fnv1a_string, fnv1a_file, xxhash64, xxhash64_file, &
         sha256_bytes, sha256_string, sha256_file, HASH_SIZE_LIMIT, &
         sha256_init, sha256_update, sha256_final, &
         sha256_hardware_available, sha256_hardware_digest, &

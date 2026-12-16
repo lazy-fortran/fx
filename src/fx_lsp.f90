@@ -2,7 +2,7 @@ module fx_lsp
     use, intrinsic :: iso_fortran_env, only: output_unit, int64, real64
     use, intrinsic :: iso_c_binding, only: c_char, c_int
     use fx_diag, only: diag_t
-    use fx_json_parse, only: json_extract_string, json_extract_int, &
+    use fortstd_json_parse, only: json_extract_string, json_extract_int, &
         json_parser_t, json_event_t, json_parser_init, json_parser_next, &
         JSON_END_OF_INPUT, JSON_ERROR
     implicit none

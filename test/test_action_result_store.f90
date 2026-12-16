@@ -1,7 +1,7 @@
 program test_action_result_store
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
         c_null_char
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
     use fx_proc, only: proc_pid, proc_exec_silent

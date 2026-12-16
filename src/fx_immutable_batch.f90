@@ -17,7 +17,7 @@ module fx_immutable_batch
     !! single-object path instead (same invariant, one sync set per blob).
     use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_ptr, &
         c_null_ptr, c_null_char, c_associated
-    use fx_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
+    use fortstd_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
         sha256_stream_release, sha256_stream_t
     use fx_immutable_constants, only: IMMUTABLE_OK, IMMUTABLE_IO_ERROR, &
         IMMUTABLE_INVALID, IMMUTABLE_MISSING

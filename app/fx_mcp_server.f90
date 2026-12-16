@@ -1,5 +1,5 @@
 program fx_mcp_server
-    use fx_mcp, only: mcp_server_t, mcp_server_init, mcp_server_add_action, &
+    use fortmcp, only: mcp_server_t, mcp_server_init, mcp_server_add_action, &
         mcp_server_run
     implicit none
 

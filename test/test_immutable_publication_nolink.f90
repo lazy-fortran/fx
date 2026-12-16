@@ -3,11 +3,11 @@
 ! The production object has no fixture policy or environment controls.
 program test_immutable_publication_nolink
     use, intrinsic :: iso_c_binding, only: c_char, c_null_char, c_int, c_ptr, c_associated
-    use fx_test, only: test_suite_t, test_suite_init, test_assert, &
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
     use fx_proc, only: proc_pid
-    use fx_hash, only: sha256_string
+    use fortstd_hash, only: sha256_string
     use fx_test_fs, only: fx_test_temp_root
     use fx_immutable_store, only: immutable_store_t, IMMUTABLE_OK, &
         immutable_store_init, immutable_store_put_blob, &

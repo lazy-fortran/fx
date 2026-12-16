@@ -3,13 +3,17 @@ version = "0.1.0"
 license = "MIT"
 author = "Christopher Albert"
 maintainer = "albert@tugraz.at"
-description = "Shared Fortran infrastructure: string, JSON, cache, DAG, MCP, LSP"
+description = "fo's build infrastructure: caches, immutable store, DAG, processes, LSP"
 
 [build]
 auto-executables = true
 
 [install]
 library = true
+
+[dependencies]
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "166d825700f49ca543cc30bc838ec3b07b583c7a" }
+fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
 
 [dev-dependencies]
 fx_mcp_test_os = { path = "test-support/fx_mcp_test_os" }
