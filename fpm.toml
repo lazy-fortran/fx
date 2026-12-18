@@ -12,8 +12,8 @@ auto-executables = true
 library = true
 
 [dependencies]
-fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "166d825700f49ca543cc30bc838ec3b07b583c7a" }
-fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "03494fa9b7eab68fc4136bae0293c5dbeab33960" }
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "b4fd5052207c8229775782816e6138fcbf94fa1b" }
+fortmcp = { git = "https://github.com/lazy-fortran/fortmcp.git", rev = "567238234d9345e087ab7a6f3866e4ee98f50a25" }
 
 [dev-dependencies]
 fx_mcp_test_os = { path = "test-support/fx_mcp_test_os" }
