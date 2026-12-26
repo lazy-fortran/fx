@@ -15,8 +15,62 @@
 #include <io.h>
 #include <fcntl.h>
 
-extern wchar_t *fx_win32_utf16(const char *);
-extern wchar_t *fx_win32_command_line(const char *, int, int);
+static wchar_t *test_utf16(const char *text)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
+    wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof(*wide)) : NULL;
+    if (!wide) { errno = n > 0 ? ENOMEM : EILSEQ; return NULL; }
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, wide, n);
+    return wide;
+}
+
+/* Quote every argument using the Microsoft C runtime's argv rules. The
+ * caller supplies the complete packed byte extent so malformed input cannot
+ * read into another object. CreateProcessW's limit includes the final NUL. */
+static wchar_t *test_command_line(const char *packed, int length, int count)
+{
+    wchar_t *line, *argument;
+    const char *cursor = packed, *end, *zero;
+    size_t used = 0, i, slashes, n;
+    int index;
+    if (!packed || length <= 0 || count <= 0) { errno = EINVAL; return NULL; }
+    end = packed + length;
+    line = malloc(32767 * sizeof(*line));
+    if (!line) { errno = ENOMEM; return NULL; }
+    for (index = 0; index < count; ++index) {
+        zero = memchr(cursor, 0, (size_t)(end - cursor));
+        if (!zero) { errno = EINVAL; goto failed; }
+        argument = test_utf16(cursor);
+        if (!argument) goto failed;
+        n = wcslen(argument);
+        if (used + 3 >= 32767) { free(argument); errno = E2BIG; goto failed; }
+        if (index) line[used++] = L' ';
+        line[used++] = L'"';
+        for (i = 0; i < n;) {
+            slashes = 0;
+            while (i < n && argument[i] == L'\\') { ++slashes; ++i; }
+            if (i == n || argument[i] == L'"') slashes *= 2;
+            if (used + slashes + 3 >= 32767) {
+                free(argument); errno = E2BIG; goto failed;
+            }
+            while (slashes > 0) { line[used++] = L'\\'; --slashes; }
+            if (i < n) {
+                if (argument[i] == L'"') line[used++] = L'\\';
+                line[used++] = argument[i++];
+            }
+        }
+        line[used++] = L'"';
+        free(argument);
+        cursor = zero + 1;
+    }
+    if (cursor != end) { errno = EINVAL; goto failed; }
+    line[used] = 0;
+    return line;
+failed:
+    free(line);
+    return NULL;
+}
+
 struct test_child { DWORD pid; uint64_t birth; HANDLE handle; struct test_child *next; };
 static struct test_child *test_children;
 static SRWLOCK test_child_lock = SRWLOCK_INIT;
@@ -67,7 +121,7 @@ static int test_spawn(const char *bytes, const int *offsets, int count,
         size_t used = strlen(bytes + offsets[index] - 1) + 1;
         memcpy(packed + position, bytes + offsets[index] - 1, used); position += used;
     }
-    wchar_t *command = fx_win32_command_line(packed, (int)length, count);
+    wchar_t *command = test_command_line(packed, (int)length, count);
     free(packed);
     if (!command) { free(child); return errno; }
     STARTUPINFOEXW startup = {0}; PROCESS_INFORMATION process = {0};
@@ -173,7 +227,7 @@ int fx_test_process_pipe_write(int fd, const char *bytes, int count) {
 }
 int fx_test_process_close_fd(int fd) { return fd < 0 ? 0 : _close(fd); }
 int fx_test_process_is_executable(const char *path) {
-    wchar_t *wide = path ? fx_win32_utf16(path) : NULL;
+    wchar_t *wide = path ? test_utf16(path) : NULL;
     DWORD type = 0;
     int executable = wide && GetBinaryTypeW(wide, &type);
     free(wide);
