@@ -1,6 +1,7 @@
 module fx_proc
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
+    use fortstd_program, only: job_t, program_result_t, program_run, STREAM_SAME
     use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
     use fortstd_string, only: string_list_t
     use fortstd_system, only: file_t, file_info_t, file_info, file_open, file_close, &
@@ -20,29 +21,6 @@ module fx_proc
 
     ! C function interfaces
     interface
-        integer(c_int) function fx_c_exec(argv, n_argv, stdout_buf, &
-                stdout_len, stderr_buf, stderr_len) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: argv(*)
-            integer(c_int), intent(in), value :: n_argv
-            character(kind=c_char), intent(out) :: stdout_buf(*)
-            integer(c_int), intent(inout) :: stdout_len
-            character(kind=c_char), intent(out) :: stderr_buf(*)
-            integer(c_int), intent(inout) :: stderr_len
-        end function fx_c_exec
-
-        integer(c_int) function fx_c_exec_silent(argv, n_argv) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: argv(*)
-            integer(c_int), intent(in), value :: n_argv
-        end function fx_c_exec_silent
-
-        integer(c_int) function fx_c_kill(pid, signal) bind(C)
-            import :: c_int
-            integer(c_int), intent(in), value :: pid
-            integer(c_int), intent(in), value :: signal
-        end function fx_c_kill
-
         integer(c_int) function fx_c_inotify_init() bind(C)
             import :: c_int
         end function fx_c_inotify_init
@@ -80,7 +58,7 @@ module fx_proc
 
     public :: proc_exec, proc_exec_silent, proc_scan_dir
     public :: proc_file_read, proc_file_write
-    public :: proc_tmpfile, proc_pid, proc_kill
+    public :: proc_tmpfile, proc_pid
     public :: proc_watch_init, proc_watch_add, proc_watch_rm
     public :: proc_watch_poll, proc_watch_close
     public :: proc_scan_dirs, proc_scan_files, proc_path_is_dir
@@ -88,82 +66,55 @@ module fx_proc
 contains
 
     subroutine proc_exec(argv, n_argv, result)
+        !! Runs a program, found by PATH, and waits. Like a shell it gives 127
+        !! for a program that is missing and 126 for one that cannot start.
         character(len=*), intent(in) :: argv(:)
         integer, intent(in) :: n_argv
         type(proc_result_t), intent(out) :: result
+        type(program_result_t) :: ended
+        type(status_t) :: status
 
-        integer, parameter :: MAX_STDOUT = 4 * 1024 * 1024
-        integer, parameter :: MAX_STDERR = 256 * 1024
-        integer, parameter :: MAX_ARG = 4096
-
-        character(kind=c_char), allocatable :: c_argv(:)
-        character(kind=c_char), allocatable :: c_out(:)
-        character(kind=c_char), allocatable :: c_err(:)
-        integer(c_int) :: out_len, err_len
-        integer :: i, j, alen, pos, total_len
-
-        total_len = 0
-        do i = 1, n_argv
-            total_len = total_len + min(len_trim(argv(i)), MAX_ARG) + 1
-        end do
-        if (total_len == 0) total_len = 1
-
-        allocate(c_argv(total_len))
-        allocate(c_out(MAX_STDOUT))
-        allocate(c_err(MAX_STDERR))
-
-        pos = 1
-        do i = 1, n_argv
-            alen = min(len_trim(argv(i)), MAX_ARG)
-            do j = 1, alen
-                c_argv(pos) = char(iachar(argv(i)(j:j)), kind=c_char)
-                pos = pos + 1
-            end do
-            c_argv(pos) = c_null_char
-            pos = pos + 1
-        end do
-
-        out_len = int(MAX_STDOUT, c_int)
-        err_len = int(MAX_STDERR, c_int)
-        result%exit_code = int(fx_c_exec(c_argv, int(n_argv, c_int), &
-            c_out, out_len, c_err, err_len))
-        result%stdout_text = chars_to_string(c_out, int(out_len))
-        result%stderr_text = chars_to_string(c_err, int(err_len))
-
-        deallocate(c_argv, c_out, c_err)
+        call program_run(job_of(argv(1:n_argv)), ended, status, output=result%stdout_text, &
+            error=result%stderr_text)
+        result%exit_code = shell_code(ended, status)
     end subroutine proc_exec
 
     subroutine proc_exec_silent(argv, n_argv, exit_code)
+        !! proc_exec with the output of this program.
         character(len=*), intent(in) :: argv(:)
         integer, intent(in) :: n_argv
         integer, intent(out) :: exit_code
+        type(program_result_t) :: ended
+        type(status_t) :: status
 
-        integer, parameter :: MAX_ARG = 4096
-        character(kind=c_char), allocatable :: c_argv(:)
-        integer :: i, j, alen, pos, total_len
-
-        total_len = 0
-        do i = 1, n_argv
-            total_len = total_len + min(len_trim(argv(i)), MAX_ARG) + 1
-        end do
-        if (total_len == 0) total_len = 1
-
-        allocate(c_argv(total_len))
-
-        pos = 1
-        do i = 1, n_argv
-            alen = min(len_trim(argv(i)), MAX_ARG)
-            do j = 1, alen
-                c_argv(pos) = char(iachar(argv(i)(j:j)), kind=c_char)
-                pos = pos + 1
-            end do
-            c_argv(pos) = c_null_char
-            pos = pos + 1
-        end do
-
-        exit_code = int(fx_c_exec_silent(c_argv, int(n_argv, c_int)))
-        deallocate(c_argv)
+        call program_run(job_of(argv(1:n_argv)), ended, status)
+        exit_code = shell_code(ended, status)
     end subroutine proc_exec_silent
+
+    function job_of(argv) result(job)
+        character(len=*), intent(in) :: argv(:)
+        type(job_t) :: job
+        integer :: i
+
+        if (size(argv) > 0) job%program = trim(argv(1))
+        do i = 2, size(argv)
+            call job%arguments%push(trim(argv(i)))
+        end do
+        job%input%kind = STREAM_SAME
+        ! Ctrl-C reaches it, and it may leave a program behind, as git does
+        ! for its maintenance.
+        job%terminal = .true.
+        job%leave_descendants = .true.
+    end function job_of
+
+    integer function shell_code(ended, status) result(code)
+        type(program_result_t), intent(in) :: ended
+        type(status_t), intent(in) :: status
+
+        code = ended%exit_code
+        if (.not. status%ok()) code = 126
+        if (status%code == STD_ERR_NOT_FOUND) code = 127
+    end function shell_code
 
     subroutine proc_scan_dir(root, extensions, n_ext, files, &
             n_files, max_files)
@@ -323,13 +274,6 @@ contains
     integer function proc_pid()
         proc_pid = system_process_id()
     end function proc_pid
-
-    subroutine proc_kill(pid, signal, ierr)
-        integer, intent(in) :: pid
-        integer, intent(in) :: signal
-        integer, intent(out) :: ierr
-        ierr = int(fx_c_kill(int(pid, c_int), int(signal, c_int)))
-    end subroutine proc_kill
 
     subroutine proc_watch_init(fd, ierr)
         integer, intent(out) :: fd
@@ -522,19 +466,6 @@ contains
         proc_path_is_dir = folder_exists(trim(path))
     end function proc_path_is_dir
 
-
-    ! Convert n bytes from c_char array to Fortran string (no null-terminator search)
-    function chars_to_string(chars, n) result(text)
-        character(kind=c_char), intent(in) :: chars(:)
-        integer, intent(in) :: n
-        character(len=:), allocatable :: text
-        integer :: i
-
-        allocate(character(len=max(n, 0)) :: text)
-        do i = 1, n
-            text(i:i) = char(iachar(chars(i)))
-        end do
-    end function chars_to_string
 
     subroutine to_c_string(text, c_text)
         character(len=*), intent(in) :: text
