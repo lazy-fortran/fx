@@ -391,7 +391,11 @@ static int publish_by_copy(owned_t *t)
     if (fstat(t->fd, &st) != 0) return -1;
     copy = copy_beside(t->parent, t->fd, st.st_mode & 07777, temp);
     if (copy < 0) return -1;
+#ifdef _WIN32
+    rc = fx_win_link_fd(copy, t->parent, t->name);
+#else
     rc = linkat(t->parent, temp, t->parent, t->name, 0);
+#endif
     saved = errno;
     (void)unlinkat(t->parent, temp, 0);
     if (rc != 0) { close(copy); errno = saved; return -1; }
@@ -425,7 +429,8 @@ static int publish_owned_file(owned_t *t, int cas)
     return link_or_copy(t);
 #elif defined(_WIN32)
     (void)cas;
-    return fx_win_link_fd(t->fd, t->parent, t->name);
+    if (fx_win_link_fd(t->fd, t->parent, t->name) == 0) return 0;
+    return link_or_copy(t);
 #else
     (void)cas;
     errno = ENOTSUP;

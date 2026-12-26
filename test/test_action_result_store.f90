@@ -5,6 +5,7 @@ program test_action_result_store
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
     use fx_proc, only: proc_pid, proc_exec_silent
+    use fx_test_time, only: set_mtime, unix_time
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_chmod, &
         fx_test_temp_root
     use fx_test_process, only: test_process_is_executable
@@ -57,15 +58,6 @@ program test_action_result_store
                 bytes(*)
             integer(c_int), value :: count
         end function raw_action_write
-        integer(c_int) function set_mtime(path, mtime) &
-                bind(C, name='fx_c_set_mtime')
-            import c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), value :: mtime
-        end function set_mtime
-        integer(c_long_long) function unix_time() bind(C, name='fx_c_unix_time')
-            import c_long_long
-        end function unix_time
         integer(c_int) function maintenance_begin(root_dir) &
                 bind(C, name='fx_action_maintenance_begin')
             import c_char, c_int
@@ -178,12 +170,12 @@ contains
         hot_key = action_result_action_key('maintenance-hot')
         path = trim(maintained%root_dir)//'/actions/sha256/'// &
             cold_key(1:2)//'/'//cold_key
-        status = set_mtime(trim(path)//c_null_char, &
+        status = set_mtime(trim(path), &
             unix_time() - 31_c_long_long * 86400_c_long_long)
         call test_assert_equal_int(suite, 0, status, 'cold binding ages')
         path = trim(maintained%root_dir)//'/actions/sha256/'// &
             hot_key(1:2)//'/'//hot_key
-        status = set_mtime(trim(path)//c_null_char, &
+        status = set_mtime(trim(path), &
             unix_time() - 31_c_long_long * 86400_c_long_long)
         call test_assert_equal_int(suite, 0, status, 'hot binding ages')
         call action_result_lookup(maintained, 'maintenance-hot', found_entries, &
@@ -470,7 +462,7 @@ contains
         call test_assert(suite, .not. pressure%sampled .and. &
             .not. pressure%complete .and. pressure%sampled_at == 0_c_long_long, &
             'cursor failure never fabricates a CAS sample')
-        status = set_mtime(trim(path)//c_null_char, &
+        status = set_mtime(trim(path), &
             unix_time() - 120_c_long_long)
         call test_assert_equal_int(suite, 0, status, &
             'damaged cursor is due on next publish')
@@ -562,7 +554,7 @@ contains
         key = action_result_action_key('retire-action')
         record_path = trim(store%root_dir)//'/actions/sha256/'// &
             key(1:2)//'/'//trim(key)
-        status = set_mtime(trim(record_path)//c_null_char, &
+        status = set_mtime(trim(record_path), &
             unix_time() - 172800_c_long_long)
         call test_assert_equal_int(suite, 0, status, &
             'fixture ages action record before hot lookup')
@@ -581,7 +573,7 @@ contains
         call test_assert_equal_int(suite, ACTION_RESULT_OK, status, &
             'young binding is ineligible')
         call test_assert(suite, .not. retired, 'age guard leaves binding intact')
-        status = set_mtime(trim(record_path)//c_null_char, &
+        status = set_mtime(trim(record_path), &
             unix_time() - 172800_c_long_long)
         call test_assert_equal_int(suite, 0, status, &
             'fixture ages binding before eligible concurrent retirement')

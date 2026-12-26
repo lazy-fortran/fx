@@ -6,21 +6,10 @@ program test_cache
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, &
         test_suite_summary, test_suite_exit
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, c_null_char
+    use, intrinsic :: iso_fortran_env, only: int64
+    use fx_test_time, only: set_mtime, unix_time
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree
     implicit none
-
-    interface
-        integer(c_int) function fx_c_set_mtime(path, mtime) bind(C)
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), value :: mtime
-        end function fx_c_set_mtime
-
-        integer(c_long_long) function fx_c_unix_time() bind(C)
-            import :: c_long_long
-        end function fx_c_unix_time
-    end interface
 
     type(test_suite_t) :: suite
 
@@ -563,12 +552,8 @@ contains
         character(len=*), intent(in) :: path
         integer, intent(in) :: hours
         integer, intent(out) :: ierr
-        integer(c_long_long) :: target_mtime
 
-        ! Set mtime directly via utimes() for cross-platform behavior; BSD
-        ! touch on macOS does not accept GNU's `-d "N hours ago"`.
-        target_mtime = fx_c_unix_time() - int(hours, c_long_long) * 3600_c_long_long
-        ierr = int(fx_c_set_mtime(path // c_null_char, target_mtime))
+        ierr = set_mtime(path, unix_time() - int(hours, int64) * 3600_int64)
     end subroutine touch_older
 
     function parent_dir(path) result(dir)

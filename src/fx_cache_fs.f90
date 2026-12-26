@@ -1,7 +1,9 @@
 module fx_cache_fs
-    use, intrinsic :: iso_c_binding, only: c_char, c_int, c_long_long, &
-        c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
+    use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
+    use fortstd_system, only: file_t, file_info_t, file_info, file_open, file_close, &
+        file_read_at, file_remove, folder_create, folder_remove, name_rename, &
+        system_process_id, time_now, KIND_FOLDER, OPEN_READ
     use fx_path, only: path_basename, path_dirname, path_join
     use fx_proc, only: proc_scan_dirs, proc_scan_files
     implicit none
@@ -10,6 +12,7 @@ module fx_cache_fs
     integer, parameter, public :: CACHE_PATH_LEN = 512
     integer, parameter :: CACHE_COPY_BLOCK = 65536
     integer(int64), parameter :: CACHE_TMP_AGE_SEC = 3600_int64
+    integer(int64), parameter :: SECOND = 1000000000_int64
     integer(int64), parameter :: CACHE_MB_BYTES = 1048576_int64
 
     ! Process-wide temp-name counter. PID makes temp names unique across
@@ -36,61 +39,6 @@ module fx_cache_fs
     public :: cache_file_stat, cache_file_fingerprint, cache_is_temp_name
     public :: cache_collect_entries, cache_sort_entries, cache_clean_empty_dirs
     public :: cache_copy_file, cache_write_bytes_file, cache_read_bytes_file
-    public :: to_c_string
-
-    interface
-        integer(c_int) function fx_c_mkdir_p(path) bind(C)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fx_c_mkdir_p
-
-        integer(c_int) function fx_c_rename(src, dst) bind(C)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: src(*)
-            character(kind=c_char), intent(in) :: dst(*)
-        end function fx_c_rename
-
-        integer(c_int) function fx_c_unlink(path) bind(C)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fx_c_unlink
-
-        integer(c_int) function fx_c_rmdir(path) bind(C)
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function fx_c_rmdir
-
-        integer(c_int) function fx_c_file_stat(path, size_bytes, mtime) &
-                bind(C)
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: size_bytes
-            integer(c_long_long), intent(out) :: mtime
-        end function fx_c_file_stat
-
-        integer(c_int) function fx_c_file_fingerprint(path, size_bytes, &
-                mtime_ns) bind(C)
-            import :: c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), intent(out) :: size_bytes
-            integer(c_long_long), intent(out) :: mtime_ns
-        end function fx_c_file_fingerprint
-
-        integer(c_long_long) function fx_c_unix_time() bind(C)
-            import :: c_long_long
-        end function fx_c_unix_time
-
-        integer(c_int) function fx_c_pid() bind(C)
-            import :: c_int
-        end function fx_c_pid
-
-        integer(c_int) function fx_c_file_read(path, content, n_bytes) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(out) :: content(*)
-            integer(c_int), intent(inout) :: n_bytes
-        end function fx_c_file_read
-    end interface
 
 contains
 
@@ -159,7 +107,7 @@ contains
         integer(int64) :: now_sec
         integer(int64) :: ctr
 
-        now_sec = fx_c_unix_time()
+        now_sec = time_now() / SECOND
         call system_clock(clock)
         !$omp atomic capture
         g_temp_counter = g_temp_counter + 1_int64
@@ -167,7 +115,7 @@ contains
         !$omp end atomic
         write(seq_text, '(I0)') clock
         write(time_text, '(I0)') now_sec
-        write(pid_text, '(I0)') fx_c_pid()
+        write(pid_text, '(I0)') system_process_id()
         write(ctr_text, '(I0)') ctr
 
         ! .tmp.<pid>.<unix_sec>.<system_clock>.<counter> -- unique per writer.
@@ -182,71 +130,49 @@ contains
     subroutine cache_ensure_dir(path, ierr)
         character(len=*), intent(in) :: path
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(CACHE_PATH_LEN)
-        integer(c_int) :: status
+        type(status_t) :: status
 
-        call to_c_string(path, c_path)
-        status = fx_c_mkdir_p(c_path)
-        ierr = merge(0, 1, status == 0_c_int)
+        call folder_create(trim(path), status, parents=.true.)
+        ierr = merge(0, 1, status%ok())
     end subroutine cache_ensure_dir
 
     subroutine cache_rename(src, dst, ierr)
         character(len=*), intent(in) :: src
         character(len=*), intent(in) :: dst
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_src(CACHE_PATH_LEN)
-        character(kind=c_char) :: c_dst(CACHE_PATH_LEN)
-        integer(c_int) :: status
+        type(status_t) :: status
 
-        call to_c_string(src, c_src)
-        call to_c_string(dst, c_dst)
-        status = fx_c_rename(c_src, c_dst)
-        ierr = merge(0, 1, status == 0_c_int)
+        call name_rename(trim(src), trim(dst), status)
+        ierr = merge(0, 1, status%ok())
     end subroutine cache_rename
 
     subroutine cache_unlink(path, ierr)
         character(len=*), intent(in) :: path
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(CACHE_PATH_LEN)
-        integer(c_int) :: status
+        type(status_t) :: status
 
-        call to_c_string(path, c_path)
-        status = fx_c_unlink(c_path)
-        ierr = merge(0, 1, status == 0_c_int)
+        call file_remove(trim(path), status)
+        ierr = merge(0, 1, status%ok() .or. status%code == STD_ERR_NOT_FOUND)
     end subroutine cache_unlink
 
     subroutine cache_rmdir(path, ierr)
         character(len=*), intent(in) :: path
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(CACHE_PATH_LEN)
-        integer(c_int) :: status
+        type(status_t) :: status
 
-        call to_c_string(path, c_path)
-        status = fx_c_rmdir(c_path)
-        ierr = merge(0, 1, status == 0_c_int)
+        call folder_remove(trim(path), status)
+        ierr = merge(0, 1, status%ok() .or. status%code == STD_ERR_NOT_FOUND)
     end subroutine cache_rmdir
 
     subroutine cache_file_stat(path, size_bytes, mtime, ierr)
+        !! Byte size and mtime in seconds.
         character(len=*), intent(in) :: path
         integer(int64), intent(out) :: size_bytes
         integer(int64), intent(out) :: mtime
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(CACHE_PATH_LEN)
-        integer(c_int) :: status
-        integer(c_long_long) :: c_size
-        integer(c_long_long) :: c_mtime
 
-        call to_c_string(path, c_path)
-        status = fx_c_file_stat(c_path, c_size, c_mtime)
-        if (status == 0_c_int) then
-            size_bytes = int(c_size, int64)
-            mtime = int(c_mtime, int64)
-            ierr = 0
-        else
-            size_bytes = 0_int64
-            mtime = 0_int64
-            ierr = 1
-        end if
+        call cache_file_fingerprint(path, size_bytes, mtime, ierr)
+        mtime = (mtime - modulo(mtime, SECOND)) / SECOND
     end subroutine cache_file_stat
 
     subroutine cache_file_fingerprint(path, size_bytes, mtime_ns, ierr)
@@ -257,22 +183,13 @@ contains
         integer(int64), intent(out) :: size_bytes
         integer(int64), intent(out) :: mtime_ns
         integer, intent(out) :: ierr
-        character(kind=c_char) :: c_path(CACHE_PATH_LEN)
-        integer(c_int) :: status
-        integer(c_long_long) :: c_size
-        integer(c_long_long) :: c_mtime
+        type(file_info_t) :: info
+        type(status_t) :: status
 
-        call to_c_string(path, c_path)
-        status = fx_c_file_fingerprint(c_path, c_size, c_mtime)
-        if (status == 0_c_int) then
-            size_bytes = int(c_size, int64)
-            mtime_ns = int(c_mtime, int64)
-            ierr = 0
-        else
-            size_bytes = 0_int64
-            mtime_ns = 0_int64
-            ierr = 1
-        end if
+        call file_info(trim(path), info, status)
+        size_bytes = info%size
+        mtime_ns = info%modified
+        ierr = merge(0, 1, status%ok())
     end subroutine cache_file_fingerprint
 
     logical function cache_is_temp_name(name)
@@ -313,7 +230,7 @@ contains
         allocate(entries(max(n_files, 0)))
         if (n_files == 0) return
 
-        now_sec = fx_c_unix_time()
+        now_sec = time_now() / SECOND
         do i = 1, n_files
             base = path_basename(trim(files(i)))
             if (cache_is_temp_name(base)) then
@@ -479,69 +396,31 @@ contains
 
     subroutine cache_read_bytes_file(path, data, n_bytes, ierr)
         character(len=*), intent(in) :: path
-        character(len=1), intent(out) :: data(:)
+        character(len=1), contiguous, intent(out) :: data(:)
         integer, intent(out) :: n_bytes
         integer, intent(out) :: ierr
 
-        integer :: capacity
-        logical :: exists
-        integer(int64) :: file_size
-        character(kind=c_char), allocatable :: c_path(:)
-        character(kind=c_char), allocatable :: c_content(:)
-        integer(c_int) :: c_n, c_status
-        integer :: i
+        type(file_t) :: file
+        type(file_info_t) :: info
+        type(status_t) :: status, closing
+        integer(int64) :: got
 
-        ierr = 0
+        ! Not a Fortran open: Fortran forbids connecting one file to two units,
+        ! so concurrent opens of one entry from the parallel cache_lookup would
+        ! fail spuriously.
+        ierr = 1
         n_bytes = 0
-        capacity = size(data)
-        ! inquire is connection-free, so it is safe to call concurrently; the
-        ! actual read goes through POSIX fx_c_file_read rather than a Fortran
-        ! open. Fortran forbids connecting one file to two units, so concurrent
-        ! open(status='old') of the same cache entry from parallel cache_lookup
-        ! calls races and spuriously fails. A raw fd per reader has no such
-        ! restriction.
-        inquire(file=trim(path), exist=exists, size=file_size)
-        if (.not. exists) then
-            ierr = 1
-            return
+        call file_open(file, trim(path), OPEN_READ, status)
+        if (.not. status%ok()) return
+        call file_info(file, info, status)
+        if (status%ok() .and. info%kind /= KIND_FOLDER .and. info%size <= size(data)) then
+            call file_read_at(file, 0_int64, data, info%size, got, status)
+            if (status%ok()) then
+                n_bytes = int(got)
+                ierr = 0
+            end if
         end if
-        if (file_size > int(huge(0), int64)) then
-            ierr = 1
-            return
-        end if
-        if (file_size > int(capacity, int64)) then
-            ierr = 1
-            return
-        end if
-        if (file_size == 0_int64) return
-
-        allocate (c_path(len_trim(path) + 1))
-        call to_c_string(trim(path), c_path)
-        allocate (c_content(int(file_size)))
-        c_n = int(file_size, c_int)
-        c_status = fx_c_file_read(c_path, c_content, c_n)
-        if (c_status /= 0_c_int) then
-            ierr = 1
-            return
-        end if
-        n_bytes = int(c_n)
-        do i = 1, n_bytes
-            data(i) = char(ichar(c_content(i)))
-        end do
+        call file_close(file, closing)
     end subroutine cache_read_bytes_file
-
-    subroutine to_c_string(text, c_text)
-        character(len=*), intent(in) :: text
-        character(kind=c_char), intent(out) :: c_text(:)
-        integer :: i
-        integer :: n
-
-        c_text = c_null_char
-        n = min(len_trim(text), size(c_text) - 1)
-        do i = 1, n
-            c_text(i) = char(iachar(text(i:i)), kind=c_char)
-        end do
-        c_text(n + 1) = c_null_char
-    end subroutine to_c_string
 
 end module fx_cache_fs

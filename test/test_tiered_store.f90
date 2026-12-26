@@ -7,7 +7,8 @@ program test_tiered_store
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_suite_summary, test_suite_exit
     use fx_proc, only: proc_pid
-    use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_temp_root
+    use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_temp_root, &
+        fx_test_set_variable
     use fx_immutable_store, only: immutable_tree_entry_t
     use fx_action_result_store, only: action_result_store_t, &
         action_result_store_init, action_result_publish_files, &
@@ -16,14 +17,6 @@ program test_tiered_store
     use fx_tiered_store, only: tiered_read_store, tiered_write_store, &
         tiered_key, tiered_flush, TIER_RAM, TIER_DISK, TIER_NONE
     implicit none
-
-    interface
-        integer(c_int) function setenv(name, value, overwrite) bind(C, name='setenv')
-            import :: c_char, c_int
-            character(kind=c_char), intent(in) :: name(*), value(*)
-            integer(c_int), value :: overwrite
-        end function setenv
-    end interface
 
     type(test_suite_t) :: suite
     type(action_result_store_t) :: store, disk
@@ -42,8 +35,8 @@ program test_tiered_store
     disk_root = trim(root)//'/disk'
     ram_root = trim(root)//'/ram'
     ierr = fx_test_mkdir_p(trim(root))
-    ierr = setenv('FX_CACHE_RAM_DIR'//c_null_char, trim(ram_root)//c_null_char, 1_c_int)
-    ierr = setenv('FX_CACHE_RAM_MAX_SIZE'//c_null_char, '64M'//c_null_char, 1_c_int)
+    ierr = fx_test_set_variable('FX_CACHE_RAM_DIR', ram_root)
+    ierr = fx_test_set_variable('FX_CACHE_RAM_MAX_SIZE', '64M')
 
     source(1) = trim(root)//'/object.o'
     open (newunit=unit, file=trim(source(1)), status='replace', action='write')

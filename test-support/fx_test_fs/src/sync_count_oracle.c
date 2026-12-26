@@ -6,9 +6,13 @@
  */
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include "../../../include/fx_win_store.h"
+#endif
 static int syncs, barriers, links, early_links, fail_barrier;
 static int counted_fsync(int fd) { ++syncs; return fsync(fd); }
 #ifdef __linux__
@@ -22,6 +26,16 @@ static int counted_syncfs(int fd)
 #define syncfs counted_syncfs
 #define fx_durable_syncfs counted_syncfs
 #endif
+#ifdef _WIN32
+static int observed_link(int source, int parent, const char *name)
+{
+    ++links;
+    if (barriers == 0) ++early_links;
+    return fx_win_link_fd(source, parent, name);
+}
+#define fx_win_link_fd observed_link
+#undef fsync
+#else
 static int observed_linkat(int from, const char *source, int to,
                            const char *destination, int flags)
 {
@@ -29,9 +43,10 @@ static int observed_linkat(int from, const char *source, int to,
     if (barriers == 0) ++early_links;
     return linkat(from, source, to, destination, flags);
 }
+#define linkat observed_linkat
+#endif
 #define fsync counted_fsync
 #define fx_durable_fsync counted_fsync
-#define linkat observed_linkat
 #define fx_owned_begin_at fx_test_sync_owned_begin_at
 #define fx_owned_begin_path fx_test_sync_owned_begin_path
 #define fx_owned_begin_path_ephemeral fx_test_sync_owned_begin_path_ephemeral

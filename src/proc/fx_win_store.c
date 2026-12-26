@@ -1119,4 +1119,11 @@ int fx_win_faccessat(int parent, const char *name, int mode, int flags)
     if (handle == INVALID_HANDLE_VALUE) return -1;
     CloseHandle(handle); return 0;
 }
+
+int fx_win_gethostname(char *name, size_t capacity)
+{
+    DWORD length = (DWORD)capacity;
+    if (GetComputerNameExA(ComputerNameDnsHostname, name, &length)) return 0;
+    return fx_win32_errno(GetLastError());
+}
 #endif

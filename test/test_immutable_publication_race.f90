@@ -13,7 +13,8 @@ program test_immutable_publication_race
     use fx_immutable_manifest, only: immutable_manifest_serialize
     use fx_immutable_owned, only: owned_begin_path, owned_write, owned_publish, &
         owned_reject, owned_dispose
-    use fx_test_fs, only: fx_test_temp_root, fx_test_mkdir_p, fx_test_chmod
+    use fx_test_fs, only: fx_test_temp_root, fx_test_mkdir_p, fx_test_chmod, &
+        fx_test_rename, fx_test_symlink
     use fx_test_process, only: test_process_spawn, test_process_wait_once, &
         test_process_signal, test_process_sleep_ms, test_hold_fsync
     implicit none
@@ -24,14 +25,6 @@ program test_immutable_publication_race
             character(kind=c_char), intent(in) :: path(*)
             integer(c_long_long), intent(out) :: bytes, mtime, inode
         end function file_info
-        integer(c_int) function rename_path(old, new) bind(C, name='rename')
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: old(*), new(*)
-        end function rename_path
-        integer(c_int) function symlink_path(target, link) bind(C, name='symlink')
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: target(*), link(*)
-        end function symlink_path
         integer(c_int) function path_mode(path, mode) bind(C, name='fx_immutable_path_mode')
             import :: c_int, c_char
             character(kind=c_char), intent(in) :: path(*)
@@ -168,10 +161,10 @@ contains
             call wait_worker(pid, child_status)
             return
         end if
-        changed = rename_path(temp//c_null_char, (temp//'.held')//c_null_char)
+        changed = fx_test_rename(temp, temp//'.held')
         call test_assert_equal_int(suite, 0, int(changed), 'entry moves after final ownership check')
         if (attack == 1) then
-            changed = symlink_path((base//'/sentinel')//c_null_char, temp//c_null_char)
+            changed = fx_test_symlink(base//'/sentinel', temp)
             call test_assert_equal_int(suite, 0, int(changed), 'late entry becomes outside symlink')
         else
             call write_text(temp, 'ARBITRARY SUBSTITUTED BYTES')
@@ -211,7 +204,7 @@ contains
         end if
         parent_dir = path_dirname(final)
         temp = parent_dir//'/.fx-owned-'//number(pid)//'-0/payload'
-        changed = rename_path(final//c_null_char, (base//'/rejected-object')//c_null_char)
+        changed = fx_test_rename(final, base//'/rejected-object')
         call test_assert_equal_int(suite, 0, int(changed), 'rejected inode leaves canonical slot')
         call retry(store, base, kind, id)
         winner_inode = inode_of(final)
