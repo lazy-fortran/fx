@@ -104,6 +104,7 @@ program test_immutable_store
     call test_materialization(suite, store, root, object_id, tree_id)
     call test_materialization_modes(suite, store, root, object_id)
     call test_tree_eexist_preserves_winner(suite, store, tree_id, root)
+    call test_read_only_store(suite, store, tree_id, root)
     call test_symlink_shard_rejected(suite, root)
     call test_killed_partial_is_hidden(suite, store, root)
     call test_corrupt_tree_is_reported(suite, store, object_id, tree_id, sub_id)
@@ -802,6 +803,30 @@ contains
         call test_assert_equal_int(s, 0, local_err, &
             'crash fixture removes its private orphan after verification')
     end subroutine test_killed_partial_is_hidden
+
+    !! Another user may read a store without the right to write its leases.
+    subroutine test_read_only_store(s, cache, tree_id, base)
+        type(test_suite_t), intent(inout) :: s
+        type(immutable_store_t), intent(in) :: cache
+        character(len=*), intent(in) :: tree_id, base
+        character(len=512) :: argv(3)
+        integer :: status
+        logical :: used_clone, exists
+
+        argv(1) = 'chmod'
+        argv(2) = '000'
+        argv(3) = trim(cache%root_dir)//'/.fx-metadata'
+        call proc_exec_silent(argv, 3, status)
+        call test_assert_equal_int(s, 0, status, 'lease directory is closed')
+        call immutable_store_materialize_tree(cache, tree_id, &
+            trim(base)//'/read-only', IMMUTABLE_MATERIALIZE_COPY, used_clone, status)
+        call test_assert_equal_int(s, IMMUTABLE_OK, status, &
+            'a tree is restored without permission to write leases')
+        inquire (file=trim(base)//'/read-only/source.bin', exist=exists)
+        call test_assert(s, exists, 'the restored tree is complete')
+        argv(2) = '700'
+        call proc_exec_silent(argv, 3, status)
+    end subroutine test_read_only_store
 
     subroutine test_corrupt_tree_is_reported(s, cache, blob_id, root_id, sub_id)
         type(test_suite_t), intent(inout) :: s

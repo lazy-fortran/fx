@@ -608,6 +608,8 @@ contains
         if (status == 0_c_int) ierr = IMMUTABLE_OK
         if (status == 1_c_int) ierr = IMMUTABLE_MISSING
         if (status == -2_c_int) ierr = IMMUTABLE_CORRUPT
+        ! This user may not write lease records in the store.
+        if (status == -3_c_int) ierr = IMMUTABLE_UNSUPPORTED
     end subroutine lease_update
 
     subroutine build_root_rows(kinds, ids, roots, ierr)

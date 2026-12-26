@@ -68,13 +68,19 @@ static int write_all(int fd, const char *bytes, size_t count)
     return 0;
 }
 
+/* The caller may read the store but not record leases in it. */
+static int lease_refused(int error)
+{
+    return error == EACCES || error == EPERM || error == EROFS;
+}
+
 static int ensure_metadata(const char *root, char *dir, size_t cap)
 {
     if (fx_immutable_store_validate(root) != 0) return -2;
     int n = snprintf(dir, cap, "%s/.fx-metadata", root);
     if (n < 0 || (size_t)n >= cap) return -1;
     int created = mkdir(dir, 0700) == 0;
-    if (!created && errno != EEXIST) return -1;
+    if (!created && errno != EEXIST) return lease_refused(errno) ? -3 : -1;
     struct stat st;
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode))
         return -1;
@@ -811,6 +817,10 @@ int fx_immutable_lease_update(const char *root, int op, const char *owner,
     n = snprintf(lock_path, sizeof(lock_path), "%s/lock", dir);
     if (n < 0 || (size_t)n >= sizeof(lock_path)) return -1;
     lock = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock < 0 && lease_refused(errno)) {
+        result = -3;
+        goto done;
+    }
     if (lock < 0 || flock(lock, LOCK_EX) != 0) goto done;
     if (remove_orphan_snapshot_temps(dir) != 0) goto done;
     if (read_snapshot(dir, &epoch, &rows, &row_info, &nrow,
