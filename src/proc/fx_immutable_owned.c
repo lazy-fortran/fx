@@ -141,7 +141,8 @@ int fx_owned_open_store(const char *path)
 {
     return fx_immutable_open_directory(path);
 }
-int fx_owned_open_object(int root, int kind, const char *id)
+/* Open an object and, on success, keep the directory that names it open. */
+static int open_object_in(int root, int kind, const char *id, int *directory)
 {
     int first = -1, second = -1, shard = -1, fd = -1;
     char prefix[3] = {id[0], id[1], '\0'};
@@ -153,27 +154,71 @@ int fx_owned_open_object(int root, int kind, const char *id)
     int saved = errno;
     if (first >= 0) close(first);
     if (second >= 0) close(second);
-    if (shard >= 0) close(shard);
-    if (fd < 0) return saved == ENOENT ? -2 : -3;
+    if (fd < 0) {
+        if (shard >= 0) close(shard);
+        return saved == ENOENT ? -2 : -3;
+    }
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0222)) {
         close(fd);
+        close(shard);
         return -3;
     }
+    *directory = shard;
     return fd;
 }
+int fx_owned_open_object(int root, int kind, const char *id)
+{
+    int directory, fd = open_object_in(root, kind, id, &directory);
+    if (fd >= 0) close(directory);
+    return fd;
+}
+static int copy_fd(int input, int output);
+/* Copy source into a new synced file of parent and return its descriptor. The
+ * caller links or renames temp to its final name. */
+static int copy_beside(int parent, int source, mode_t mode, char temp[96])
+{
+    int copy = -1, saved;
+    for (int i = 0; i < 128 && copy < 0; ++i) {
+        unsigned long number = atomic_fetch_add(&serial, 1);
+        snprintf(temp, 96, ".fx-copy-%ld-%lu", (long)getpid(), number);
+        copy = openat(parent, temp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (copy < 0 && errno != EEXIST) return -1;
+    }
+    if (copy < 0) return -1;
+    if (copy_fd(source, copy) == 0 && fchmod(copy, mode) == 0 &&
+        fx_durable_fsync(copy) == 0) return copy;
+    saved = errno;
+    close(copy);
+    (void)unlinkat(parent, temp, 0);
+    errno = saved;
+    return -1;
+}
 /* Refresh an existing object's mtime: a republished or deduplicated object
- * restarts the collector's grace period. 0 ok, -2 missing, -1 error. */
+ * restarts the collector's grace period. Only the owner of a file may touch
+ * it, so in a store shared by several users an equal copy replaces the object
+ * of another user. 0 ok, -2 missing, -1 error. */
 int fx_owned_freshen(int root, int kind, const char *id)
 {
-    int fd = fx_owned_open_object(root, kind, id);
-    if (fd == -2) return -2;
-    if (fd < 0) return -1;
+    int fd = -1, shard = -1, rc;
+    fd = open_object_in(root, kind, id, &shard);
+    if (fd < 0) return fd == -2 ? -2 : -1;
 #ifdef _WIN32
-    int rc = 0;
+    rc = 0;
 #else
-    int rc = futimens(fd, NULL);
+    rc = futimens(fd, NULL);
+    if (rc != 0 && (errno == EPERM || errno == EACCES)) {
+        char temp[96];
+        int copy = copy_beside(shard, fd, 0444, temp);
+        if (copy >= 0) {
+            rc = renameat(shard, temp, shard, id);
+            if (rc != 0) (void)unlinkat(shard, temp, 0);
+            else rc = fx_durable_fsync(shard);
+            close(copy);
+        }
+    }
 #endif
     close(fd);
+    close(shard);
     return rc == 0 ? 0 : -1;
 }
 int fx_owned_fd_size(int fd, long long *size)
@@ -342,19 +387,11 @@ static int publish_by_copy(owned_t *t)
 {
     struct stat st;
     char temp[96];
-    int copy = -1, rc, saved;
+    int copy, rc, saved;
     if (fstat(t->fd, &st) != 0) return -1;
-    for (int i = 0; i < 128 && copy < 0; ++i) {
-        unsigned long number = atomic_fetch_add(&serial, 1);
-        snprintf(temp, sizeof(temp), ".fx-copy-%ld-%lu", (long)getpid(), number);
-        copy = openat(t->parent, temp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-        if (copy < 0 && errno != EEXIST) return -1;
-    }
+    copy = copy_beside(t->parent, t->fd, st.st_mode & 07777, temp);
     if (copy < 0) return -1;
-    rc = copy_fd(t->fd, copy);
-    if (rc == 0) rc = fchmod(copy, st.st_mode & 07777);
-    if (rc == 0) rc = fx_durable_fsync(copy);
-    if (rc == 0) rc = linkat(t->parent, temp, t->parent, t->name, 0);
+    rc = linkat(t->parent, temp, t->parent, t->name, 0);
     saved = errno;
     (void)unlinkat(t->parent, temp, 0);
     if (rc != 0) { close(copy); errno = saved; return -1; }

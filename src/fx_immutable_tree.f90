@@ -229,14 +229,18 @@ contains
         call immutable_store_read_lease_acquire(store, 'fx-materialize', &
             store%writer_start, 'tree-materialize', 'tree', tree_id, &
             read_lease, lease_status)
-        if (lease_status /= IMMUTABLE_OK) then
+        ! A reader without write permission has no lease. A collection during the
+        ! copy is then found by the hash checks, and dest is not published.
+        if (lease_status /= IMMUTABLE_OK .and. &
+            lease_status /= IMMUTABLE_UNSUPPORTED) then
             ierr = IMMUTABLE_IO_ERROR
             return
         end if
         root = owned_open_store(store%root_dir//c_null_char)
         ierr = IMMUTABLE_CORRUPT
         if (root < 0) then
-            call immutable_store_lease_release(store, read_lease, lease_status)
+            if (read_lease%active) call immutable_store_lease_release(store, &
+                read_lease, lease_status)
             return
         end if
         transaction = owned_begin_path(trim(dest_path)//c_null_char, 1_c_int)
@@ -247,6 +251,7 @@ contains
             call owned_dispose(transaction)
         end if
         cleanup = owned_close(root)
+        if (.not. read_lease%active) return
         call immutable_store_lease_release(store, read_lease, lease_status)
         if (lease_status /= IMMUTABLE_OK) ierr = IMMUTABLE_IO_ERROR
     end subroutine immutable_store_materialize_tree
