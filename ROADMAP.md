@@ -24,6 +24,11 @@ Public consumer contracts and independently correct behavior remain binding.
   [fortmcp](https://github.com/lazy-fortran/fortmcp). The DAG stays as part
   of fo's build infrastructure.
 
+- Move every call to the operating system behind the [system interface](https://github.com/lazy-fortran/fortstd/blob/main/SYSTEM.md) of fortstd
+  and delete the C sources in `src/proc` and `include` group by group: files and folders, then programs and
+  watching, then the store. The rules of the store become Fortran, and its tests stay unchanged. fx is the
+  first user, on Linux, macOS and Windows ([plan](https://github.com/lazy-fortran/fortstd/blob/main/PLAN.md#d5-system-interface)).
+
 ## Required outcomes
 
 | Area | Success |
