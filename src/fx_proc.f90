@@ -1,5 +1,4 @@
 module fx_proc
-    use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
     use, intrinsic :: iso_fortran_env, only: int64
     use fortstd_program, only: job_t, program_result_t, program_run, STREAM_SAME
     use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
@@ -19,48 +18,9 @@ module fx_proc
         character(len=:), allocatable :: stderr_text
     end type proc_result_t
 
-    ! C function interfaces
-    interface
-        integer(c_int) function fx_c_inotify_init() bind(C)
-            import :: c_int
-        end function fx_c_inotify_init
-
-        integer(c_int) function fx_c_inotify_add_watch(fd, path, mask) &
-                bind(C)
-            import :: c_int, c_char
-            integer(c_int), intent(in), value :: fd
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_int), intent(in), value :: mask
-        end function fx_c_inotify_add_watch
-
-        integer(c_int) function fx_c_inotify_rm_watch(fd, wd) bind(C)
-            import :: c_int
-            integer(c_int), intent(in), value :: fd
-            integer(c_int), intent(in), value :: wd
-        end function fx_c_inotify_rm_watch
-
-        integer(c_int) function fx_c_inotify_poll(fd, path_buf, path_len, &
-                event_type, timeout_ms) bind(C)
-            import :: c_int, c_char
-            integer(c_int), intent(in), value :: fd
-            character(kind=c_char), intent(out) :: path_buf(*)
-            integer(c_int), intent(in), value :: path_len
-            integer(c_int), intent(out) :: event_type
-            integer(c_int), intent(in), value :: timeout_ms
-        end function fx_c_inotify_poll
-
-        integer(c_int) function fx_c_inotify_close(fd) bind(C)
-            import :: c_int
-            integer(c_int), intent(in), value :: fd
-        end function fx_c_inotify_close
-
-    end interface
-
     public :: proc_exec, proc_exec_silent, proc_scan_dir
     public :: proc_file_read, proc_file_write
     public :: proc_tmpfile, proc_pid
-    public :: proc_watch_init, proc_watch_add, proc_watch_rm
-    public :: proc_watch_poll, proc_watch_close
     public :: proc_scan_dirs, proc_scan_files, proc_path_is_dir
 
 contains
@@ -275,98 +235,6 @@ contains
         proc_pid = system_process_id()
     end function proc_pid
 
-    subroutine proc_watch_init(fd, ierr)
-        integer, intent(out) :: fd
-        integer, intent(out) :: ierr
-
-        integer(c_int) :: c_fd
-
-        c_fd = fx_c_inotify_init()
-        fd = int(c_fd)
-        if (fd >= 0) then
-            ierr = 0
-        else
-            ierr = 1
-        end if
-    end subroutine proc_watch_init
-
-    subroutine proc_watch_add(fd, path, mask, wd, ierr)
-        integer, intent(in) :: fd
-        character(len=*), intent(in) :: path
-        integer, intent(in) :: mask
-        integer, intent(out) :: wd
-        integer, intent(out) :: ierr
-
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        integer(c_int) :: c_wd
-
-        call to_c_string(path, c_path)
-        c_wd = fx_c_inotify_add_watch(int(fd, c_int), c_path, &
-            int(mask, c_int))
-        wd = int(c_wd)
-        if (wd >= 0) then
-            ierr = 0
-        else
-            ierr = 1
-        end if
-    end subroutine proc_watch_add
-
-    subroutine proc_watch_rm(fd, wd, ierr)
-        integer, intent(in) :: fd
-        integer, intent(in) :: wd
-        integer, intent(out) :: ierr
-
-        integer(c_int) :: c_status
-
-        c_status = fx_c_inotify_rm_watch(int(fd, c_int), int(wd, c_int))
-        if (c_status == 0_c_int) then
-            ierr = 0
-        else
-            ierr = 1
-        end if
-    end subroutine proc_watch_rm
-
-    subroutine proc_watch_poll(fd, path, event_type, timeout_ms, got_event, ierr)
-        integer, intent(in) :: fd
-        character(len=*), intent(out) :: path
-        integer, intent(out) :: event_type
-        integer, intent(in) :: timeout_ms
-        logical, intent(out) :: got_event
-        integer, intent(out) :: ierr
-
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        integer(c_int) :: c_event_type
-        integer(c_int) :: c_got
-
-        ierr = 0
-        path = ''
-        event_type = 0
-        c_event_type = 0_c_int
-        c_got = fx_c_inotify_poll(int(fd, c_int), c_path, &
-            int(PATH_MAX_LEN, c_int), c_event_type, &
-            int(timeout_ms, c_int))
-        if (c_got < 0_c_int) ierr = 1
-        got_event = (c_got > 0_c_int)
-        if (got_event) then
-            path = c_string_from_chars(c_path)
-            event_type = int(c_event_type)
-        end if
-    end subroutine proc_watch_poll
-
-    subroutine proc_watch_close(fd, ierr)
-        integer, intent(in) :: fd
-        integer, intent(out) :: ierr
-
-        integer(c_int) :: c_status
-
-        c_status = fx_c_inotify_close(int(fd, c_int))
-        if (c_status == 0_c_int) then
-            ierr = 0
-        else
-            ierr = 1
-        end if
-    end subroutine proc_watch_close
-
     subroutine proc_scan_dirs(root, dirs, n_dirs, ierr)
         !! root and all folders below it, each before its content. A link to a
         !! folder is listed but not entered.
@@ -466,37 +334,5 @@ contains
         proc_path_is_dir = folder_exists(trim(path))
     end function proc_path_is_dir
 
-
-    subroutine to_c_string(text, c_text)
-        character(len=*), intent(in) :: text
-        character(kind=c_char), intent(out) :: c_text(:)
-
-        integer :: i, n
-
-        c_text = c_null_char
-        n = min(len_trim(text), size(c_text) - 1)
-        do i = 1, n
-            c_text(i) = char(iachar(text(i:i)), kind=c_char)
-        end do
-        c_text(n + 1) = c_null_char
-    end subroutine to_c_string
-
-    function c_string_from_chars(chars) result(text)
-        character(kind=c_char), intent(in) :: chars(:)
-        character(len=size(chars)) :: text
-        integer :: n
-        integer :: i
-
-        n = 0
-        do i = 1, size(chars)
-            if (chars(i) == c_null_char) exit
-            n = n + 1
-        end do
-
-        text = ''
-        do i = 1, n
-            text(i:i) = char(iachar(chars(i)))
-        end do
-    end function c_string_from_chars
 
 end module fx_proc

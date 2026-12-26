@@ -17,13 +17,16 @@ program test_immutable_store
     use fx_immutable_tree, only: immutable_store_put_tree, &
         immutable_store_verify_tree, immutable_store_materialize_tree
     use fx_immutable_manifest, only: immutable_manifest_serialize, immutable_manifest_parse
-    use fx_proc, only: proc_pid, proc_exec_silent, &
-        proc_watch_init, proc_watch_add, proc_watch_poll, proc_watch_close
+    use fx_proc, only: proc_pid, proc_exec_silent
+    use fortstd_program, only: event_t, queue_t, queue_close, queue_folder, queue_open, &
+        queue_wait, EVENT_CHANGED, EVENT_NONE
+    use fortstd_status, only: status_t
+    use fortstd_system, only: folder_close, folder_exists, folder_open, folder_t
     use fx_test_process, only: test_process_spawn, test_process_wait_once, &
         test_process_signal, test_process_identity, test_process_clock_ms, &
         test_process_sleep_ms, test_hold_fsync, test_fsync_calls
     use fx_test_fs, only: fx_test_temp_root, fx_test_remove_tree
-    use fx_path, only: path_dirname
+    use fx_path, only: path_basename, path_dirname
     implicit none
 
     interface
@@ -128,29 +131,29 @@ contains
         type(test_suite_t), intent(inout) :: s
         type(immutable_store_t), intent(in) :: cache
         character(len=*), intent(in) :: source_path, id
-        character(len=512) :: blob_path, watched_path
+        character(len=512) :: blob_path
         integer(int64) :: bytes0, mtime0, ino0, bytes1, mtime1, ino1
-        integer :: local_err, fd, wd_dir, wd_file, evt, poll_err
-        logical :: event_seen, write_event
+        integer :: local_err
+        type(queue_t) :: queue
+        type(folder_t) :: shard
+        type(event_t) :: event
+        type(status_t) :: status, closing
 
         blob_path = immutable_store_blob_path(cache, id)
         call immutable_store_file_info(cache, id, bytes0, mtime0, ino0, &
             local_err)
         call test_assert_equal_int(s, IMMUTABLE_OK, local_err, &
             'blob metadata is readable before reuse')
-        fd = -1
-        call proc_watch_init(fd, local_err)
-        if (local_err == 0) then
-            call proc_watch_add(fd, trim(path_dirname(blob_path)), 4095, wd_dir, &
-                local_err)
-        end if
-        call test_assert_equal_int(s, 0, local_err, 'watch monitors blob shard')
-        if (local_err == 0) then
-            call proc_watch_add(fd, trim(blob_path), 4095, wd_file, local_err)
-        end if
-        call test_assert_equal_int(s, 0, local_err, &
-            'native watcher monitors the canonical blob itself')
-        if (fd >= 0 .and. local_err == 0) call drain_events(fd)
+        call queue_open(queue, status)
+        if (status%ok()) call folder_open(shard, trim(path_dirname(blob_path)), status)
+        if (status%ok()) call queue_folder(queue, shard, 1, status)
+        call test_assert(s, status%ok(), 'the blob folder is watched')
+        if (.not. status%ok()) return
+        ! macOS may still tell what happened just before.
+        do
+            call queue_wait(queue, event, status, 200000000_int64)
+            if (.not. status%ok() .or. event%kind == EVENT_NONE) exit
+        end do
         call immutable_store_put_blob(cache, source_path, expected_id, local_err)
         call test_assert_equal_int(s, IMMUTABLE_OK, local_err, &
             'identical payload reuses verified blob')
@@ -158,19 +161,17 @@ contains
             local_err)
         call test_assert(s, bytes0 == bytes1 .and. mtime0 <= mtime1 .and. &
             ino0 == ino1, 'reuse keeps blob size and inode and freshens mtime')
-        if (fd >= 0) then
-            write_event = .false.
-            call proc_watch_poll(fd, watched_path, evt, 30, event_seen, poll_err)
-            if (event_seen) write_event = .true.
-            do while (poll_err == 0 .and. event_seen)
-                call proc_watch_poll(fd, watched_path, evt, 0, event_seen, &
-                    poll_err)
-                if (event_seen) write_event = .true.
-            end do
-            call test_assert(s, poll_err == 0 .and. .not. write_event, &
-                'reuse emits no child-file write or directory event')
-            call proc_watch_close(fd, local_err)
-        end if
+        do
+            call queue_wait(queue, event, status, 30000000_int64)
+            if (.not. status%ok() .or. event%kind /= EVENT_CHANGED) exit
+            ! For the new time of the blob macOS repeats that the blob is new.
+            if (.not. folder_exists('/System/Library') .or. &
+                event%text /= path_basename(trim(blob_path))) exit
+        end do
+        call test_assert(s, status%ok() .and. event%kind == EVENT_NONE, &
+            'reuse writes nothing into the blob folder')
+        call folder_close(shard, closing)
+        call queue_close(queue, closing)
     end subroutine test_reuse_does_not_write
 
     subroutine test_concurrent_publish(s, cache, base)
@@ -1049,17 +1050,6 @@ contains
         end do
         c_text(n + 1) = c_null_char
     end function c_string
-
-    subroutine drain_events(fd)
-        integer, intent(in) :: fd
-        character(len=512) :: path
-        integer :: event, poll_err
-        logical :: got
-        do
-            call proc_watch_poll(fd, path, event, 0, got, poll_err)
-            if (poll_err /= 0 .or. .not. got) exit
-        end do
-    end subroutine drain_events
 
     subroutine assert_fortran_child(s, pid, start, parent, path)
         type(test_suite_t), intent(inout) :: s

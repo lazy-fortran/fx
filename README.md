@@ -22,7 +22,6 @@ the common design.
 | `fx_dag` | Directed acyclic graph with topological sort and reverse-dependency closure |
 | `fx_lsp` | Language Server Protocol framing and message handling |
 | `fx_proc` | Process execution |
-| `fx_watch` | Native Linux/macOS file watching |
 | `fx_diag` | Diagnostic records |
 | `fx_log` | Logging |
 
@@ -47,15 +46,6 @@ fx = { git = "https://github.com/lazy-fortran/fx.git" }
 ## Executables
 
 `fx-mcp-server` exposes fx functionality over JSON-RPC on stdio.
-
-## Watcher lifecycle
-
-Each watcher owns its subscriptions until `watcher_close`. Repeated registration,
-root replacement and failed registration retain bounded descriptors; a failed root
-can be followed by a useful subscription on the same watcher. Poll timeout and
-backend failure are distinct outcomes. Native lifecycle tests exercise these public
-operations without production fixture controls. Internal allocation failures are
-not deterministically injected.
 
 ## Collection safety
 
