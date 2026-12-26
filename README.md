@@ -6,7 +6,7 @@ lines, hashing, tests) and [fortmcp](https://github.com/lazy-fortran/fortmcp)
 (MCP servers), which hold the general modules fx once had.
 
 `fo`, the build driver, uses `fx` as its shared infrastructure library.
-[dat](https://github.com/lazy-fortran/dat), which records and repeats runs, will use the
+[dat](https://github.com/lazy-fortran/dat), which stores and records runs, uses the
 same store. Its [vision](https://github.com/lazy-fortran/dat/blob/main/VISION.md) describes
 the common design.
 
