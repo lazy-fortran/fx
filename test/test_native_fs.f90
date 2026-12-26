@@ -5,6 +5,7 @@ program test_native_fs
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, &
         test_suite_summary, test_suite_exit
+    use fx_proc, only: proc_scan_files
     implicit none
     interface
         integer(c_int) function getpid() bind(C)
@@ -14,7 +15,9 @@ program test_native_fs
     type(test_suite_t) :: suite
     character(len=256) :: root, target
     character(len=64) :: content
-    integer :: ierr, unit
+    character(len=:), allocatable :: files(:)
+    character(len=2) :: number
+    integer :: i, ierr, n_files, unit
     integer(c_int64_t) :: before, after, rate
     logical :: exists
 
@@ -70,6 +73,20 @@ program test_native_fs
     call test_assert_equal_int(suite, 0, ierr, 'external target cleanup succeeds')
     ierr = fx_test_remove_tree('/var/tmp/../')
     call test_assert(suite, ierr /= 0, 'cleanup rejects parent traversal')
+
+    ! File systems list entries in order of creation, in reverse or by hash, so
+    ! directories on both sides of the only file include one listed after it.
+    do i = 1, 20
+        write (number, '(i2.2)') i
+        ierr = fx_test_mkdir_p(trim(root)//'/empty'//number)
+        if (i == 10) call write_file(trim(root)//'/only', 'payload')
+    end do
+    call proc_scan_files(trim(root), files, n_files, ierr)
+    call test_assert_equal_int(suite, 0, ierr, 'scan accepts empty directories')
+    call test_assert_equal_int(suite, 1, n_files, 'scan finds the only file')
+    if (n_files == 1) call test_assert_equal_str(suite, trim(root)//'/only', &
+        trim(files(1)), 'scan returns the only file')
+    ierr = fx_test_remove_tree(trim(root))
 
     call system_clock(count=before, count_rate=rate)
     ierr = fx_test_sleep_ms(40_c_int64_t)
