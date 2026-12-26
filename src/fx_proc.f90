@@ -302,7 +302,7 @@ contains
         !! A new empty file of this user alone. The path is empty on failure.
         character(len=*), intent(in) :: prefix
         character(len=:), allocatable, intent(out) :: path
-        character(len=:), allocatable :: suffix
+        character(len=:), allocatable :: suffix, folder
         type(file_t) :: file
         type(status_t) :: status
 
@@ -310,7 +310,10 @@ contains
         call random_name(suffix, status)
         if (.not. status%ok()) return
         path = trim(prefix)//suffix
-        if (len_trim(prefix) == 0) path = folder_temporary()//'/fx_'//suffix
+        if (len_trim(prefix) == 0) then
+            call folder_temporary(folder)
+            path = folder//'/fx_'//suffix
+        end if
         call file_open(file, path, OPEN_WRITE, status, MUST_CREATE, int(o'600'))
         if (.not. status%ok()) path = ''
         call file_close(file, status)
