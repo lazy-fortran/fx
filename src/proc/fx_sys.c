@@ -968,10 +968,10 @@ static int fx_file_collect_rec(const char *path, char *files, int file_len,
     int status;
     char *slot;
 
-    if (*count >= max_files) return -1;
     status = fx_path_kind(path, &is_dir, &is_symlink_dir);
     if (status != 0) return -1;
     if (!is_dir) {
+        if (*count >= max_files) return -1;
         slot = files + ((size_t) *count) * (size_t) file_len;
         memset(slot, 0, (size_t) file_len);
         if (snprintf(slot, (size_t) file_len, "%s", path) >= file_len) {
