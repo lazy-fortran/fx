@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -11,6 +12,17 @@
 #include <sys/clonefile.h>
 #endif
 static int attempts;
+#ifdef _WIN32
+#include "../../../include/fx_win_store.h"
+/* The link names no source folder, so the first one stands for the refused
+ * cross-directory link and the second for the link of the copy. */
+static int no_first_link(int source, int parent, const char *name)
+{
+    if (attempts++ == 0) { errno = EXDEV; return -1; }
+    return fx_win_link_fd(source, parent, name);
+}
+#define fx_win_link_fd no_first_link
+#else
 static int no_cross_link(int from, const char *source, int to,
                          const char *destination, int flags)
 {
@@ -26,6 +38,7 @@ static int no_clone(int fd, int directory, const char *name, unsigned flags)
 #define fclonefileat no_clone
 #endif
 #define linkat no_cross_link
+#endif
 #define fx_owned_begin_at fx_test_nolink_owned_begin_at
 #define fx_owned_begin_path fx_test_nolink_owned_begin_path
 #define fx_owned_begin_path_ephemeral fx_test_nolink_owned_begin_path_ephemeral

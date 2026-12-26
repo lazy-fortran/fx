@@ -97,6 +97,11 @@ char *fx_win_realpath(const char *, char *);
 char *fx_win_mkdtemp(char *);
 int fx_win_mkstemp(char *);
 int fx_win_rename(const char *, const char *);
+int fx_win_gethostname(char *, size_t);
+#ifndef ESTALE
+/* No Windows call reports it. */
+#define ESTALE 116
+#endif
 
 #ifndef FX_WIN_STORE_IMPLEMENTATION
 #define stat fx_win_stat
@@ -139,6 +144,7 @@ int fx_win_rename(const char *, const char *);
 #define telldir fx_win_telldir
 #define getcwd fx_win_getcwd
 #define realpath fx_win_realpath
+#define gethostname fx_win_gethostname
 #define mkdtemp fx_win_mkdtemp
 #define mkstemp fx_win_mkstemp
 #endif

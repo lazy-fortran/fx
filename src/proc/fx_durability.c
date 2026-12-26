@@ -2,6 +2,9 @@
 #include "fx_durability.h"
 #include <stdatomic.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include "../../include/fx_win_store.h"
+#endif
 
 static atomic_int durable = 1;
 

@@ -5,7 +5,7 @@ module fx_test_fs
     public :: fx_test_mkdir_p, fx_test_remove_tree, fx_test_rename
     public :: fx_test_symlink, fx_test_chmod, fx_test_sleep_ms
     public :: fx_test_lock, fx_test_unlock
-    public :: fx_test_descriptor_count
+    public :: fx_test_descriptor_count, fx_test_set_variable
     public :: fx_test_lock_directory, fx_test_temp_root
 
     interface
@@ -60,6 +60,11 @@ module fx_test_fs
             character(kind=c_char), intent(in) :: path(*)
             integer(c_int), value :: mode
         end function c_chmod
+        integer(c_int) function c_set_variable(name, value) &
+                bind(C, name='fx_test_fs_set_variable')
+            import :: c_char, c_int
+            character(kind=c_char), intent(in) :: name(*), value(*)
+        end function c_set_variable
         integer(c_int) function c_sleep_ms(milliseconds) &
                 bind(C, name='fx_test_fs_sleep_ms')
             import :: c_int, c_int64_t
@@ -122,6 +127,11 @@ contains
         integer, intent(in) :: mode
         ierr = int(c_chmod(trim(path)//c_null_char, int(mode, c_int)))
     end function fx_test_chmod
+
+    integer function fx_test_set_variable(name, value) result(ierr)
+        character(len=*), intent(in) :: name, value
+        ierr = int(c_set_variable(trim(name)//c_null_char, trim(value)//c_null_char))
+    end function fx_test_set_variable
 
     integer function fx_test_sleep_ms(milliseconds) result(ierr)
         integer(c_int64_t), intent(in) :: milliseconds

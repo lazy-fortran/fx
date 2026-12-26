@@ -5,6 +5,8 @@ module fx_immutable_store
     use fx_path, only: path_normalize_into
     use fortstd_hash, only: sha256_stream_init, sha256_stream_update, sha256_stream_final, &
         sha256_stream_release, sha256_stream_t
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_remove, system_process_id
     use fx_immutable_owned, only: owned_open_store, owned_open_verified, &
         owned_close, owned_begin_path, owned_dispose, owned_materialize_blob, &
         owned_begin_path_ephemeral, owned_materialize_blob_ephemeral, &
@@ -69,9 +71,6 @@ module fx_immutable_store
             character(kind=c_char), intent(out) :: resolved(*)
             integer(c_size_t), value :: capacity
         end function c_resolve_root
-        integer(c_int) function c_getpid() bind(C, name='getpid')
-            import :: c_int
-        end function c_getpid
 
     end interface
 
@@ -116,7 +115,7 @@ contains
         character(kind=c_char, len=PATH_LIMIT) :: c_resolved
         character(len=:), allocatable :: clean
         integer(int64) :: start_tick
-        integer(c_int) :: pid
+        integer :: pid
         character(len=64) :: identity
 
         ierr = IMMUTABLE_INVALID
@@ -139,7 +138,7 @@ contains
             return
         end if
         store%root_dir = clean
-        pid = c_getpid()
+        pid = system_process_id()
         call system_clock(start_tick)
         write(identity, '(A,I0,A,I0)') 'p', pid, 'c', start_tick
         store%writer_start = trim(identity)
@@ -173,14 +172,11 @@ contains
         integer, intent(out) :: ierr
         type(immutable_lease_t), intent(in), optional :: protected_by
         integer :: status
+        type(status_t) :: removed
         interface
             integer(c_int) function c_store_durable() bind(C, name='fx_store_durable')
                 import :: c_int
             end function c_store_durable
-            integer(c_int) function c_unlink(path) bind(C, name='unlink')
-                import :: c_char, c_int
-                character(kind=c_char), intent(in) :: path(*)
-            end function c_unlink
         end interface
 
         object_id = ''
@@ -206,8 +202,8 @@ contains
         ! Without fsync barriers a crash can leave a damaged object; a
         ! non-durable store replaces it instead of failing every publication.
         if (status == IMMUTABLE_CORRUPT .and. c_store_durable() == 0_c_int) then
-            if (c_unlink(immutable_store_blob_path(store, object_id)//c_null_char) &
-                == 0_c_int) status = IMMUTABLE_MISSING
+            call file_remove(immutable_store_blob_path(store, object_id), removed)
+            if (removed%ok()) status = IMMUTABLE_MISSING
         end if
         if (status /= IMMUTABLE_MISSING) then
             ierr = status

@@ -14,7 +14,8 @@ program test_action_cache
     use fx_immutable_manifest, only: immutable_tree_entry_t
     use fx_tiered_store, only: tiered_read_store, tiered_key, tiered_flush
     use fx_immutable_store, only: immutable_store_blob_path
-    use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_chmod
+    use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_chmod, &
+        fx_test_set_variable
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_assert_equal_str, test_suite_summary, &
         test_suite_exit
@@ -49,17 +50,8 @@ program test_action_cache
 contains
 
     subroutine private_ram_tier(dir)
-        use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
         character(len=*), intent(in) :: dir
-        interface
-            integer(c_int) function setenv(n, v, o) bind(C, name='setenv')
-                import :: c_char, c_int
-                character(kind=c_char), intent(in) :: n(*), v(*)
-                integer(c_int), value :: o
-            end function setenv
-        end interface
-        if (setenv('FX_CACHE_RAM_DIR'//c_null_char, dir//c_null_char, 1_c_int) /= 0) &
-            stop 2
+        if (fx_test_set_variable('FX_CACHE_RAM_DIR', dir) /= 0) stop 2
     end subroutine private_ram_tier
 
     subroutine test_concurrent_round_trip(suite)

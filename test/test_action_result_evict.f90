@@ -8,7 +8,10 @@ program test_action_result_evict
     use, intrinsic :: iso_fortran_env, only: int64
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, &
         test_assert_equal_int, test_suite_summary, test_suite_exit
+    use fortstd_status, only: status_t
+    use fortstd_system, only: file_remove
     use fx_proc, only: proc_pid
+    use fx_test_time, only: set_mtime, unix_time
     use fx_test_fs, only: fx_test_mkdir_p, fx_test_remove_tree, fx_test_temp_root
     use fx_immutable_store, only: immutable_tree_entry_t, &
         immutable_store_blob_path, immutable_store_tree_path
@@ -19,22 +22,6 @@ program test_action_result_evict
         action_result_run_maintenance, &
         ACTION_RESULT_OK, ACTION_RESULT_MISSING
     implicit none
-
-    interface
-        integer(c_int) function set_mtime(path, mtime) &
-                bind(C, name='fx_c_set_mtime')
-            import c_char, c_int, c_long_long
-            character(kind=c_char), intent(in) :: path(*)
-            integer(c_long_long), value :: mtime
-        end function set_mtime
-        integer(c_int) function c_unlink(path) bind(C, name='unlink')
-            import c_char, c_int
-            character(kind=c_char), intent(in) :: path(*)
-        end function c_unlink
-        integer(c_long_long) function unix_time() bind(C, name='fx_c_unix_time')
-            import c_long_long
-        end function unix_time
-    end interface
 
     integer, parameter :: NACT = 6, PAYLOAD = 65536
     type(test_suite_t) :: suite
@@ -185,6 +172,7 @@ contains
         type(action_result_store_t) :: fresh
         character(len=64) :: quick_blob, quick_tree
         integer :: local_err, unit, blob_size
+        type(status_t) :: removed
 
         call action_result_store_init(fresh, trim(root)//'/quick/v2', local_err)
         store = fresh
@@ -192,8 +180,7 @@ contains
         call publish(31, 'quick', quick_blob, quick_tree)
         ! A crash without fsync may leave the blob short; republishing the
         ! same content replaces it.
-        local_err = c_unlink(immutable_store_blob_path(store%objects, quick_blob) &
-            //c_null_char)
+        call file_remove(immutable_store_blob_path(store%objects, quick_blob), removed)
         open (newunit=unit, file=immutable_store_blob_path(store%objects, &
             quick_blob), status='new', action='write')
         write (unit, '(a)') 'short'
@@ -250,14 +237,14 @@ contains
         young_temp = shard//'/.fx-owned-999999-2'
         local_err = fx_test_mkdir_p(old_temp)
         local_err = fx_test_mkdir_p(young_temp)
-        local_err = set_mtime(old_temp//c_null_char, now - 172800_c_long_long)
+        local_err = set_mtime(old_temp, now - 172800_c_long_long)
         key = action_result_action_key(key_name(22))
         action_tmp = trim(root)//'/stale/v2/actions/sha256/'//key(1:2)// &
             '/.tmp.h.1.1'
         open (newunit=unit, file=action_tmp, status='replace', action='write')
         write (unit, '(a)') 'partial'
         close (unit)
-        local_err = set_mtime(action_tmp//c_null_char, now - 172800_c_long_long)
+        local_err = set_mtime(action_tmp, now - 172800_c_long_long)
         call action_result_evict(store, stats, local_err, max_bytes=0_int64)
         call test_assert_equal_int(suite, ACTION_RESULT_OK, local_err, &
             'run with a dangling record succeeds')
@@ -317,13 +304,12 @@ contains
         key = action_result_action_key(key_name(i))
         call action_result_lookup(store, key_name(i), entries, id, local_err)
         local_err = set_mtime(trim(store%root_dir)//'/actions/sha256/'// &
-            key(1:2)//'/'//key//c_null_char, mtime)
+            key(1:2)//'/'//key, mtime)
         if (.not. allocated(entries)) return
-        local_err = set_mtime(immutable_store_tree_path(store%objects, id)// &
-            c_null_char, mtime)
+        local_err = set_mtime(immutable_store_tree_path(store%objects, id), mtime)
         do j = 1, size(entries)
             local_err = set_mtime(immutable_store_blob_path(store%objects, &
-                entries(j)%object_id)//c_null_char, mtime)
+                entries(j)%object_id), mtime)
         end do
     end subroutine age_action
 

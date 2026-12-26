@@ -1,5 +1,12 @@
 module fx_proc
     use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
+    use, intrinsic :: iso_fortran_env, only: int64
+    use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
+    use fortstd_string, only: string_list_t
+    use fortstd_system, only: file_t, file_info_t, file_info, file_open, file_close, &
+        file_read_all, file_write_at, folder_exists, folder_list, folder_temporary, &
+        random_name, system_process_id, CREATE_OR_EMPTY, KIND_FILE, KIND_FOLDER, &
+        KIND_LINK, MUST_CREATE, OPEN_WRITE
     implicit none
     private
 
@@ -29,44 +36,6 @@ module fx_proc
             character(kind=c_char), intent(in) :: argv(*)
             integer(c_int), intent(in), value :: n_argv
         end function fx_c_exec_silent
-
-        integer(c_int) function fx_c_scan_dir(root, extensions, &
-                n_ext, files, n_files, max_files) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(in) :: extensions(*)
-            integer(c_int), intent(in), value :: n_ext
-            character(kind=c_char), intent(out) :: files(*)
-            integer(c_int), intent(out) :: n_files
-            integer(c_int), intent(in), value :: max_files
-        end function fx_c_scan_dir
-
-        integer(c_int) function fx_c_file_read(path, content, &
-                n_bytes) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(out) :: content(*)
-            integer(c_int), intent(inout) :: n_bytes
-        end function fx_c_file_read
-
-        integer(c_int) function fx_c_file_write(path, content, &
-                n_bytes) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: path(*)
-            character(kind=c_char), intent(in) :: content(*)
-            integer(c_int), intent(in), value :: n_bytes
-        end function fx_c_file_write
-
-        subroutine fx_c_tmpfile(prefix, path, path_len) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: prefix(*)
-            character(kind=c_char), intent(out) :: path(*)
-            integer(c_int), intent(out) :: path_len
-        end subroutine fx_c_tmpfile
-
-        integer(c_int) function fx_c_pid() bind(C)
-            import :: c_int
-        end function fx_c_pid
 
         integer(c_int) function fx_c_kill(pid, signal) bind(C)
             import :: c_int
@@ -107,42 +76,6 @@ module fx_proc
             integer(c_int), intent(in), value :: fd
         end function fx_c_inotify_close
 
-        integer(c_int) function fx_c_count_dirs(root, n_dirs) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), intent(out) :: n_dirs
-        end function fx_c_count_dirs
-
-        integer(c_int) function fx_c_collect_dirs(root, dirs, dir_len, &
-                n_dirs, max_dirs) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: dirs(*)
-            integer(c_int), intent(in), value :: dir_len
-            integer(c_int), intent(out) :: n_dirs
-            integer(c_int), intent(in), value :: max_dirs
-        end function fx_c_collect_dirs
-
-        integer(c_int) function fx_c_count_files(root, n_files) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: root(*)
-            integer(c_int), intent(out) :: n_files
-        end function fx_c_count_files
-
-        integer(c_int) function fx_c_collect_files(root, files, file_len, &
-                n_files, max_files) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: root(*)
-            character(kind=c_char), intent(out) :: files(*)
-            integer(c_int), intent(in), value :: file_len
-            integer(c_int), intent(out) :: n_files
-            integer(c_int), intent(in), value :: max_files
-        end function fx_c_collect_files
-
-        integer(c_int) function fx_c_path_is_dir(path) bind(C)
-            import :: c_int, c_char
-            character(kind=c_char), intent(in) :: path(*)
-        end function fx_c_path_is_dir
     end interface
 
     public :: proc_exec, proc_exec_silent, proc_scan_dir
@@ -234,131 +167,158 @@ contains
 
     subroutine proc_scan_dir(root, extensions, n_ext, files, &
             n_files, max_files)
+        !! Files below root with one of the extensions, in the order of their
+        !! bytes. Links are followed; .git, build and node_modules are not
+        !! searched.
         character(len=*), intent(in) :: root
         character(len=*), intent(in) :: extensions(:)
         integer, intent(in) :: n_ext
         character(len=512), intent(out) :: files(:)
         integer, intent(out) :: n_files
         integer, intent(in) :: max_files
+        type(string_list_t) :: found
+        integer, allocatable :: order(:)
+        integer :: ierr, i
 
-        character(kind=c_char) :: c_root(PATH_MAX_LEN)
-        character(kind=c_char), allocatable :: c_ext(:)
-        character(kind=c_char), allocatable :: c_files(:)
-        integer(c_int) :: c_n_files, c_status
-        integer :: i, j, elen, pos, total_ext, slot
-
-        call to_c_string(root, c_root)
-
-        total_ext = 0
-        do i = 1, n_ext
-            total_ext = total_ext + len_trim(extensions(i)) + 1
-        end do
-        if (total_ext == 0) total_ext = 1
-
-        allocate(c_ext(total_ext))
-        pos = 1
-        do i = 1, n_ext
-            elen = len_trim(extensions(i))
-            do j = 1, elen
-                c_ext(pos) = char(iachar(extensions(i)(j:j)), kind=c_char)
-                pos = pos + 1
-            end do
-            c_ext(pos) = c_null_char
-            pos = pos + 1
-        end do
-
-        allocate(c_files(max_files * 512))
-        c_files = c_null_char
-        c_n_files = 0_c_int
-
-        c_status = fx_c_scan_dir(c_root, c_ext, int(n_ext, c_int), &
-            c_files, c_n_files, int(max_files, c_int))
-
-        n_files = int(c_n_files)
+        call collect_sources(trim(root), extensions(1:n_ext), found, ierr)
+        n_files = 0
+        if (ierr /= 0) return
+        call sorted_order(found, order)
+        n_files = min(found%n, max_files)
         do i = 1, n_files
-            slot = (i - 1) * 512 + 1
-            files(i) = c_string_from_chars(c_files(slot:slot + 511))
+            files(i) = found%items(order(i))%s
         end do
-
-        deallocate(c_ext, c_files)
     end subroutine proc_scan_dir
+
+    recursive subroutine collect_sources(root, extensions, found, ierr)
+        character(len=*), intent(in) :: root
+        character(len=*), intent(in) :: extensions(:)
+        type(string_list_t), intent(inout) :: found
+        integer, intent(out) :: ierr
+        type(string_list_t) :: names
+        type(file_info_t) :: info
+        type(status_t) :: status
+        integer, allocatable :: kinds(:)
+        integer :: i, dot
+
+        ierr = 0
+        call folder_list(root, names, kinds, status)
+        if (status%code == STD_ERR_NOT_FOUND) return
+        if (.not. status%ok()) then
+            ierr = 1
+            return
+        end if
+        do i = 1, names%n
+            associate (name => names%items(i)%s)
+                if (name == '.git' .or. name == 'build' .or. name == 'node_modules') cycle
+                if (kinds(i) == KIND_LINK) then
+                    call file_info(root//'/'//name, info, status)
+                    if (.not. status%ok()) cycle
+                    kinds(i) = info%kind
+                end if
+                if (kinds(i) == KIND_FOLDER) then
+                    call collect_sources(root//'/'//name, extensions, found, ierr)
+                    if (ierr /= 0) return
+                else if (kinds(i) == KIND_FILE) then
+                    dot = index(name, '.', back=.true.)
+                    if (dot == 0) cycle
+                    if (any(extensions == name(dot:))) call found%push(root//'/'//name)
+                end if
+            end associate
+        end do
+    end subroutine collect_sources
+
+    subroutine sorted_order(list, order)
+        !! Permutation that sorts the list by bytes (heap sort).
+        type(string_list_t), intent(in) :: list
+        integer, allocatable, intent(out) :: order(:)
+        integer :: i, n, held
+
+        n = list%n
+        order = [(i, i = 1, n)]
+        do i = n / 2, 1, -1
+            call sift(i, n)
+        end do
+        do i = n, 2, -1
+            held = order(1)
+            order(1) = order(i)
+            order(i) = held
+            call sift(1, i - 1)
+        end do
+    contains
+        subroutine sift(first, last)
+            integer, intent(in) :: first, last
+            integer :: parent, child, moved
+            parent = first
+            moved = order(parent)
+            do
+                child = 2 * parent
+                if (child > last) exit
+                if (child < last) then
+                    if (llt(list%items(order(child))%s, list%items(order(child + 1))%s)) child = child + 1
+                end if
+                if (.not. llt(list%items(moved)%s, list%items(order(child))%s)) exit
+                order(parent) = order(child)
+                parent = child
+            end do
+            order(parent) = moved
+        end subroutine sift
+    end subroutine sorted_order
+
 
     subroutine proc_file_read(path, content, n_bytes, ierr)
         character(len=*), intent(in) :: path
         character(len=:), allocatable, intent(out) :: content
         integer, intent(out) :: n_bytes
         integer, intent(out) :: ierr
+        type(status_t) :: status
 
-        integer, parameter :: MAX_FILE = 32 * 1024 * 1024
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        character(kind=c_char), allocatable :: c_content(:)
-        integer(c_int) :: c_n_bytes, c_status
-
-        call to_c_string(path, c_path)
-        allocate(c_content(MAX_FILE))
-        c_n_bytes = int(MAX_FILE, c_int)
-
-        c_status = fx_c_file_read(c_path, c_content, c_n_bytes)
-
-        if (c_status /= 0_c_int) then
-            ierr = 1
-            n_bytes = 0
-            content = ''
-        else
-            ierr = 0
-            n_bytes = int(c_n_bytes)
-            content = chars_to_string(c_content, n_bytes)
-        end if
-
-        deallocate(c_content)
+        call file_read_all(trim(path), content, status)
+        ierr = merge(0, 1, status%ok())
+        n_bytes = len(content)
     end subroutine proc_file_read
 
+
     subroutine proc_file_write(path, content, n_bytes, ierr)
+        !! Writes into the file itself, so that its other names and an open
+        !! reader see the new content.
         character(len=*), intent(in) :: path
         character(len=*), intent(in) :: content
         integer, intent(in) :: n_bytes
         integer, intent(out) :: ierr
+        type(file_t) :: file
+        type(status_t) :: status, closing
 
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        character(kind=c_char), allocatable :: c_content(:)
-        integer(c_int) :: c_status
-        integer :: i
-
-        call to_c_string(path, c_path)
-
-        allocate(c_content(max(n_bytes, 1)))
-        do i = 1, n_bytes
-            c_content(i) = char(iachar(content(i:i)), kind=c_char)
-        end do
-
-        c_status = fx_c_file_write(c_path, c_content, int(n_bytes, c_int))
-        ierr = merge(0, 1, c_status == 0_c_int)
-        deallocate(c_content)
+        ierr = 1
+        call file_open(file, trim(path), OPEN_WRITE, status, CREATE_OR_EMPTY)
+        if (.not. status%ok()) return
+        call file_write_at(file, 0_int64, content, int(n_bytes, int64), status)
+        call file_close(file, closing)
+        if (status%ok() .and. closing%ok()) ierr = 0
     end subroutine proc_file_write
 
+
     subroutine proc_tmpfile(prefix, path)
+        !! A new empty file of this user alone. The path is empty on failure.
         character(len=*), intent(in) :: prefix
         character(len=:), allocatable, intent(out) :: path
+        character(len=:), allocatable :: suffix
+        type(file_t) :: file
+        type(status_t) :: status
 
-        character(kind=c_char) :: c_prefix(256)
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        integer(c_int) :: path_len
-
-        call to_c_string(prefix, c_prefix)
-        c_path = c_null_char
-        path_len = 0_c_int
-
-        call fx_c_tmpfile(c_prefix, c_path, path_len)
-
-        if (path_len > 0) then
-            path = c_string_from_chars(c_path(1:int(path_len)))
-        else
-            path = ''
-        end if
+        path = ''
+        call random_name(suffix, status)
+        if (.not. status%ok()) return
+        path = trim(prefix)//suffix
+        if (len_trim(prefix) == 0) path = folder_temporary()//'/fx_'//suffix
+        call file_open(file, path, OPEN_WRITE, status, MUST_CREATE, int(o'600'))
+        if (.not. status%ok()) path = ''
+        call file_close(file, status)
     end subroutine proc_tmpfile
 
+
     integer function proc_pid()
-        proc_pid = int(fx_c_pid())
+        proc_pid = system_process_id()
     end function proc_pid
 
     subroutine proc_kill(pid, signal, ierr)
@@ -461,120 +421,104 @@ contains
     end subroutine proc_watch_close
 
     subroutine proc_scan_dirs(root, dirs, n_dirs, ierr)
+        !! root and all folders below it, each before its content. A link to a
+        !! folder is listed but not entered.
         character(len=*), intent(in) :: root
         character(len=:), allocatable, intent(out) :: dirs(:)
         integer, intent(out) :: n_dirs
         integer, intent(out) :: ierr
+        type(string_list_t) :: found
 
-        character(kind=c_char) :: c_root(PATH_MAX_LEN)
-        character(kind=c_char), allocatable :: c_dirs(:)
-        integer(c_int) :: c_count
-        integer(c_int) :: c_status
-        integer :: i
-        integer :: slot
-
-        call to_c_string(root, c_root)
-
-        c_count = 0_c_int
-        c_status = fx_c_count_dirs(c_root, c_count)
-        if (c_status /= 0_c_int .or. c_count < 0_c_int) then
-            ierr = 1
-            n_dirs = 0
-            allocate(character(len=PATH_MAX_LEN) :: dirs(0))
-            return
-        end if
-
-        n_dirs = int(c_count)
-        allocate(character(len=PATH_MAX_LEN) :: dirs(n_dirs))
-        if (n_dirs == 0) then
-            ierr = 0
-            return
-        end if
-
-        allocate(c_dirs(n_dirs * PATH_MAX_LEN))
-        c_dirs = c_null_char
-        c_status = fx_c_collect_dirs(c_root, c_dirs, &
-            int(PATH_MAX_LEN, c_int), c_count, &
-            int(n_dirs, c_int))
-        if (c_status /= 0_c_int) then
-            ierr = 1
-            deallocate(c_dirs)
-            return
-        end if
-
-        n_dirs = int(c_count)
-
-        do i = 1, n_dirs
-            slot = (i - 1) * PATH_MAX_LEN + 1
-            dirs(i) = c_string_from_chars(c_dirs(slot:slot + PATH_MAX_LEN - 1))
-        end do
-
-        ierr = 0
-        deallocate(c_dirs)
+        call collect_tree(trim(root), .true., found, ierr)
+        call to_array(found, dirs, n_dirs, ierr)
     end subroutine proc_scan_dirs
 
+
     subroutine proc_scan_files(root, files, n_files, ierr)
+        !! All names below root that are not folders, or root itself if it is
+        !! none. Links to folders are left out.
         character(len=*), intent(in) :: root
         character(len=:), allocatable, intent(out) :: files(:)
         integer, intent(out) :: n_files
         integer, intent(out) :: ierr
+        type(string_list_t) :: found
 
-        character(kind=c_char) :: c_root(PATH_MAX_LEN)
-        character(kind=c_char), allocatable :: c_files(:)
-        integer(c_int) :: c_count
-        integer(c_int) :: c_status
-        integer :: i
-        integer :: slot
+        call collect_tree(trim(root), .false., found, ierr)
+        call to_array(found, files, n_files, ierr)
+    end subroutine proc_scan_files
 
-        call to_c_string(root, c_root)
+    recursive subroutine collect_tree(path, folders, found, ierr, listed)
+        !! `listed` is the kind that the folder above gave for path.
+        character(len=*), intent(in) :: path
+        logical, intent(in) :: folders
+        type(string_list_t), intent(inout) :: found
+        integer, intent(out) :: ierr
+        integer, intent(in), optional :: listed
+        type(string_list_t) :: names
+        type(file_info_t) :: info
+        type(status_t) :: status
+        integer, allocatable :: kinds(:)
+        integer :: i, kind
+        logical :: link
 
-        c_count = 0_c_int
-        c_status = fx_c_count_files(c_root, c_count)
-        if (c_status /= 0_c_int .or. c_count < 0_c_int) then
-            ierr = 1
-            n_files = 0
-            allocate(character(len=PATH_MAX_LEN) :: files(0))
-            return
+        ierr = 1
+        if (present(listed)) then
+            kind = listed
+        else
+            call file_info(path, info, status, follow=.false.)
+            if (.not. status%ok()) return
+            kind = info%kind
         end if
-
-        n_files = int(c_count)
-        allocate(character(len=PATH_MAX_LEN) :: files(n_files))
-        if (n_files == 0) then
+        link = kind == KIND_LINK
+        if (link) then
+            call file_info(path, info, status)
+            if (.not. status%ok()) return
+            kind = info%kind
+        end if
+        if (kind /= KIND_FOLDER) then
+            if (folders .and. .not. present(listed)) return
+            if (.not. folders) call found%push(path)
             ierr = 0
             return
         end if
-
-        allocate(c_files(n_files * PATH_MAX_LEN))
-        c_files = c_null_char
-        c_status = fx_c_collect_files(c_root, c_files, &
-            int(PATH_MAX_LEN, c_int), c_count, &
-            int(n_files, c_int))
-        if (c_status /= 0_c_int) then
-            ierr = 1
-            deallocate(c_files)
-            return
+        if (folders) call found%push(path)
+        if (.not. link) then
+            call folder_list(path, names, kinds, status)
+            if (.not. status%ok()) return
+            do i = 1, names%n
+                if (path(len(path):) == '/') then
+                    call collect_tree(path//names%items(i)%s, folders, found, ierr, kinds(i))
+                else
+                    call collect_tree(path//'/'//names%items(i)%s, folders, found, ierr, kinds(i))
+                end if
+                if (ierr /= 0) return
+            end do
         end if
-
-        n_files = int(c_count)
-        do i = 1, n_files
-            slot = (i - 1) * PATH_MAX_LEN + 1
-            files(i) = c_string_from_chars(c_files(slot:slot + PATH_MAX_LEN - 1))
-        end do
-
         ierr = 0
-        deallocate(c_files)
-    end subroutine proc_scan_files
+    end subroutine collect_tree
+
+    subroutine to_array(list, array, n, ierr)
+        type(string_list_t), intent(in) :: list
+        character(len=:), allocatable, intent(out) :: array(:)
+        integer, intent(out) :: n
+        integer, intent(in) :: ierr
+        integer :: i
+
+        n = 0
+        if (ierr == 0) n = list%n
+        allocate (character(len=PATH_MAX_LEN) :: array(n))
+        do i = 1, n
+            array(i) = list%items(i)%s
+        end do
+    end subroutine to_array
+
 
     logical function proc_path_is_dir(path)
         character(len=*), intent(in) :: path
 
-        character(kind=c_char) :: c_path(PATH_MAX_LEN)
-        integer(c_int) :: c_is_dir
-
-        call to_c_string(path, c_path)
-        c_is_dir = fx_c_path_is_dir(c_path)
-        proc_path_is_dir = (c_is_dir /= 0_c_int)
+        proc_path_is_dir = folder_exists(trim(path))
     end function proc_path_is_dir
+
 
     ! Convert n bytes from c_char array to Fortran string (no null-terminator search)
     function chars_to_string(chars, n) result(text)
