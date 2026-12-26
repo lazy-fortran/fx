@@ -9,6 +9,7 @@ program test_mcp_system
         test_process_is_executable, test_process_write, test_process_read, &
         test_process_close
     implicit none
+    integer, parameter :: LIMIT = 1048576 !! Bytes that fortmcp accepts in one message
     type :: session_t
         type(test_process_t) :: process
         character(len=:), allocatable :: pending
@@ -237,14 +238,14 @@ contains
         call check(atom_is(d,child(d,1,'id'),'4').and.child(d,1,'result')>0, &
             'tools/call notification is silent and request ID is retained')
 
-        request=boundary_request(32768,7,bytes)
-        call check(bytes==32768,'boundary request is exactly 32 KiB')
+        request=boundary_request(LIMIT,7,bytes)
+        call check(bytes==LIMIT,'boundary request is exactly the limit')
         call send_request(s,request,framed); call receive_response(s,framed,response)
         call parse_json(response,d)
-        call check(atom_is(d,child(d,1,'id'),'7'),'exact 32 KiB request is accepted')
+        call check(atom_is(d,child(d,1,'id'),'7'),'a request of exactly the limit is accepted')
 
-        request=boundary_request(33000,8,bytes)
-        call check(bytes>32768,'oversize request exceeds 32 KiB')
+        request=boundary_request(LIMIT+232,8,bytes)
+        call check(bytes>LIMIT,'oversize request exceeds the limit')
         call send_request(s,request,framed); call receive_response(s,framed,response)
         call parse_json(response,d); error=child(d,1,'error')
         call check(atom_is(d,child(d,error,'code'),'-32700'),'oversize request returns parse error')
